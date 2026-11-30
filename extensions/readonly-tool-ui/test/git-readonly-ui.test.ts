@@ -1,5 +1,9 @@
-import { describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import gitReadonly from "../../git-readonly/index.ts";
 import { loadTool, recordingTheme, render, text } from "./harness.ts";
 
@@ -105,65 +109,118 @@ describe("git_readonly truncation", () => {
   });
 });
 
-describe("git_readonly line counts", () => {
-  // Git ends its output with a newline; that terminator does not start another line.
-  const log = [
-    "commit 4f2a9c1e0b7d3a5f6e8c9d0a1b2c3d4e5f6a7b8c",
-    "Author: Dev <dev@example.com>",
-    "Date:   Mon Nov 9 10:00:00 2026 +0000",
-    "",
-    "    Fix parser edge case",
-    "",
-    "    Handles empty input.",
-    "",
-    "commit 9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
-    "Author: Dev <dev@example.com>",
-    "Date:   Sun Nov 8 09:00:00 2026 +0000",
-    "",
-    "    Add tests",
-  ];
-  const patch = [
-    "diff --git a/src/a.ts b/src/a.ts",
-    "index 1111111..2222222 100644",
-    "--- a/src/a.ts",
-    "+++ b/src/a.ts",
-    "@@ -1,5 +1,5 @@",
-    " function a() {",
-    "   return 1;",
-    " ",
-    "-}",
-    "+};",
-    "  ",
-  ];
-  const row = (args: Record<string, unknown>, output: string, extra: Record<string, unknown> = {}) =>
-    render(tool, { args, result: { content: text(output), details: details(extra) }, durationMs: 800 });
+describe("git_readonly line count property", () => {
+  const SEED = 0x5eed_2026;
+  const CASES = 300;
+  const NOTICE = "[Output truncated by git_readonly. Narrow paths or use format: stat/names; paginate log with limit/offset.]";
 
-  it("counts blank lines between log entries", () => {
-    assert.deepEqual(row({ operation: "log" }, `${log.join("\n")}\n`), [`git_readonly ✓ log · ${log.length} lines · 0.8s`]);
+  function mulberry32(seed: number) {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // Content lines never start with "[", so none can pass for the truncation notice.
+  function generate(random: () => number) {
+    const pick = <T>(items: readonly T[]) => items[Math.floor(random() * items.length)];
+    const word = () => Array.from({ length: 1 + Math.floor(random() * 12) }, () => pick("abcxyz0189./_-")).join("");
+    const content = () => `${pick(["", " ", "  ", "+", "-", "@@ ", "    "])}${word()}${random() < 0.5 ? ` ${word()}` : ""}${pick(["", "", " ", "   "])}`;
+    const blank = () => pick(["", " ", "   ", "\t", " \t "]);
+    const count = random() < 0.1 ? 450 + Math.floor(random() * 51) : 1 + Math.floor(random() * 40);
+    const truncated = random() < 0.3;
+    const finalNewline = !truncated && random() < 0.5;
+    const lines = Array.from({ length: count }, (_, i) => (
+      i > 0 && (i < count - 1 || truncated || finalNewline) && random() < 0.35 ? blank() : content()
+    ));
+    const output = `${lines.join("\n")}${finalNewline ? "\n" : ""}${truncated ? `\n${NOTICE}` : ""}`;
+    return { lines, truncated, output };
+  }
+
+  it(`counts and expands every returned line for ${CASES} generated outputs (seed ${SEED})`, () => {
+    const random = mulberry32(SEED);
+    let blankCases = 0;
+    let truncatedCases = 0;
+    let clippedAfterEmptyLine = 0;
+    for (let i = 0; i < CASES; i++) {
+      const { lines, truncated, output } = generate(random);
+      if (lines.some((line) => line.trim() === "")) blankCases++;
+      if (truncated) {
+        truncatedCases++;
+        if (lines.at(-1) === "") clippedAfterEmptyLine++;
+      }
+      const result = { content: text(output), details: details({ truncated }) };
+      const stat = `${lines.length} ${lines.length === 1 ? "line" : "lines"}${truncated ? " · truncated" : ""} · 0.8s`;
+      const where = `seed ${SEED} case ${i}: ${JSON.stringify(output.length > 400 ? `${output.slice(0, 400)}…` : output)}`;
+
+      assert.deepEqual(render(tool, { args: { operation: "diff" }, result, durationMs: 800 }),
+        [`git_readonly ✓ diff · ${stat}`], `collapsed, ${where}`);
+      assert.deepEqual(render(tool, { args: { operation: "diff" }, result, durationMs: 800, expanded: true }, 200),
+        ["git_readonly diff", `✓ ${stat}`, ...lines.map((line) => line.trimEnd()), ...(truncated ? [NOTICE] : [])], `expanded, ${where}`);
+    }
+    assert.ok(blankCases > CASES / 2 && truncatedCases > CASES / 5, `generator coverage: ${blankCases} blank, ${truncatedCases} truncated`);
+    assert.ok(clippedAfterEmptyLine > 0, "generator must exercise truncation immediately after an empty line");
   });
 
-  it("counts whitespace-only context lines in a patch", () => {
-    assert.deepEqual(row({ operation: "diff" }, `${patch.join("\n")}\n`), [`git_readonly ✓ diff · ${patch.length} lines · 0.8s`]);
+  it("keeps an exact patch row with whitespace-only context", () => {
+    const patch = ["diff --git a/src/a.ts b/src/a.ts", "@@ -1,3 +1,3 @@", " function a() {", " ", "-}", "+};", "  "];
+    const result = { content: text(`${patch.join("\n")}\n`), details: details() };
+    assert.deepEqual(render(tool, { args: { operation: "diff" }, result, durationMs: 800 }), ["git_readonly ✓ diff · 7 lines · 0.8s"]);
+    assert.deepEqual(render(tool, { args: { operation: "diff" }, result, durationMs: 800, expanded: true }).slice(1),
+      ["✓ 7 lines · 0.8s", "diff --git a/src/a.ts b/src/a.ts", "@@ -1,3 +1,3 @@", " function a() {", "", "-}", "+};", ""]);
   });
 
-  it("counts output without a final newline the same way", () => {
-    assert.deepEqual(row({ operation: "log" }, log.join("\n")), [`git_readonly ✓ log · ${log.length} lines · 0.8s`]);
+  it("reports empty output as no output", () => {
+    const result = { content: text("(no output)"), details: details() };
+    assert.deepEqual(render(tool, { args: { operation: "status" }, result, durationMs: 800 }), ["git_readonly ✓ status · no output · 0.8s"]);
+    assert.deepEqual(render(tool, { args: { operation: "status" }, result, durationMs: 800, expanded: true }).slice(1),
+      ["✓ no output · 0.8s", "(no output)"]);
+  });
+});
+
+describe("git_readonly against a real repository", () => {
+  const version = (() => {
+    try { return execFileSync("git", ["--version"], { encoding: "utf8" }); } catch { return ""; }
+  })();
+  const [major = 0, minor = 0] = (version.match(/(\d+)\.(\d+)/) ?? []).slice(1).map(Number);
+  const skip = major > 2 || (major === 2 && minor >= 45) ? false : `needs Git 2.45+, found ${version.trim() || "none"}`;
+  let repo = "";
+
+  before(() => {
+    if (skip) return;
+    repo = mkdtempSync(join(tmpdir(), "git-readonly-ui-"));
+    const git = (...args: string[]) => execFileSync("git", [
+      "-c", "init.defaultBranch=main", "-c", `core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`,
+      "-c", "commit.gpgsign=false", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args,
+    ], { cwd: repo, stdio: "ignore" });
+    git("init", "-q");
+    for (const [key, value] of [["core.autocrlf", "false"], ["diff.noprefix", "false"], ["diff.mnemonicPrefix", "false"]]) git("config", key, value);
+    writeFileSync(join(repo, "notes.txt"), "alpha\n\n  \nbeta\ngamma\n");
+    git("add", "notes.txt");
+    git("commit", "-q", "-m", "Add notes");
+    writeFileSync(join(repo, "notes.txt"), "alpha\n\n  \nbeta changed\ngamma\n\ndelta\n");
   });
 
-  it("counts blank lines in truncated output and leaves out only the notice", () => {
-    const notice = "[Output truncated by git_readonly. Narrow paths or use format: stat/names; paginate log with limit/offset.]";
-    const body = Array.from({ length: 500 }, (_, i) => patch[i % patch.length]).join("\n");
-    assert.deepEqual(row({ operation: "diff" }, `${body}\n${notice}`, { truncated: true }), ["git_readonly ✓ diff · 500 lines · truncated · 0.8s"]);
-  });
+  after(() => { if (repo) rmSync(repo, { recursive: true, force: true }); });
 
-  it("expands to exactly the counted lines", () => {
-    const lines = render(tool, { args: { operation: "log" }, result: { content: text(`${log.join("\n")}\n`), details: details() }, durationMs: 800, expanded: true });
-    assert.equal(lines[1], `✓ ${log.length} lines · 0.8s`);
-    assert.deepEqual(lines.slice(2), log.map((line) => line.trimEnd()));
-  });
-
-  it("still reports empty output as no output", () => {
-    assert.deepEqual(row({ operation: "status" }, "(no output)"), ["git_readonly ✓ status · no output · 0.8s"]);
+  it("counts and expands a working-tree diff with blank and whitespace-only context", { skip }, async () => {
+    const args = { operation: "diff" };
+    const result = await tool.execute("call-1", args, undefined, undefined, { cwd: repo });
+    assert.equal(result.details.status, "success", result.content[0].text);
+    const index = result.content[0].text.split("\n")[1];
+    assert.match(index, /^index [0-9a-f]+\.\.[0-9a-f]+ 100644$/);
+    const expected = [
+      "diff --git a/notes.txt b/notes.txt", index, "--- a/notes.txt", "+++ b/notes.txt",
+      "@@ -1,5 +1,7 @@", " alpha", " ", "   ", "-beta", "+beta changed", " gamma", "+", "+delta",
+    ];
+    assert.equal(result.content[0].text, `${expected.join("\n")}\n`);
+    assert.deepEqual(render(tool, { args, result, durationMs: 800 }), ["git_readonly ✓ diff · 13 lines · 0.8s"]);
+    assert.deepEqual(render(tool, { args, result, durationMs: 800, expanded: true }).slice(1),
+      ["✓ 13 lines · 0.8s", ...expected.map((line) => line.trimEnd())]);
   });
 });
 

@@ -78,9 +78,9 @@ function outputText(result: ResultLike): string {
  */
 function outputLines(text: string): string[] {
   if (text === "" || text === "(no output)") return [];
-  const lines = text.split("\n").filter((line) => !isNotice(line));
+  const lines = text.split("\n");
   if (lines.at(-1) === "") lines.pop();
-  return lines;
+  return lines.filter((line) => !isNotice(line));
 }
 
 /** Pi's own abort results carry no tool details: a direct abort, or an abort during retries. */
