@@ -91,7 +91,6 @@ export function statusObservationFromActivity(read: ActivityReadResult): StatusO
     updatedAt: activity.updatedAt,
     sequence: activity.sequence,
     phase: activity.phase,
-    active: activity.phase === "active",
     activeScope: activity.activeScope,
     activeSince: activity.activeSince,
     waitingSince: activity.waitingSince,

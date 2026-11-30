@@ -32,9 +32,12 @@ export interface MessageEntry extends SessionEntry {
 
 export type SeededSubagentSessionMode = "lineage-only" | "fork";
 
+function readNonBlankLines(path: string): string[] {
+  return readFileSync(path, "utf8").split("\n").filter((line) => line.trim());
+}
+
 function getForkContentLines(parentSessionFile: string): string[] {
-  const raw = readFileSync(parentSessionFile, "utf8");
-  const lines = raw.split("\n").filter((line) => line.trim());
+  const lines = readNonBlankLines(parentSessionFile);
 
   let truncateAt = lines.length;
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -140,9 +143,7 @@ export function writeSubagentLoadout(sessionFile: string, loadout: SubagentLoado
 /** Read a subagent's loadout snapshot, or null if absent/unparseable. */
 export function readSubagentLoadout(sessionFile: string): SubagentLoadout | null {
   try {
-    const p = loadoutSidecarPath(sessionFile);
-    if (!existsSync(p)) return null;
-    const parsed = JSON.parse(readFileSync(p, "utf8"));
+    const parsed = JSON.parse(readFileSync(loadoutSidecarPath(sessionFile), "utf8"));
     if (!parsed || typeof parsed !== "object") return null;
     return parsed as SubagentLoadout;
   } catch {
@@ -207,9 +208,7 @@ export function nameRegistryPath(artifactDir: string): string {
 /** Read a spawner session's name registry, or {} if absent/corrupt. */
 export function readNameRegistry(artifactDir: string): NameRegistry {
   try {
-    const p = nameRegistryPath(artifactDir);
-    if (!existsSync(p)) return {};
-    const parsed = JSON.parse(readFileSync(p, "utf8"));
+    const parsed = JSON.parse(readFileSync(nameRegistryPath(artifactDir), "utf8"));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
     return parsed as NameRegistry;
   } catch {
@@ -217,13 +216,13 @@ export function readNameRegistry(artifactDir: string): NameRegistry {
   }
 }
 
-/**
- * Register (or overwrite) a name → session mapping for a spawner session.
- * Writes atomically (temp file + rename) so a concurrent reader never sees a
- * partial registry.
- */
 const REMOVE_ENTRY = Symbol("remove registry entry");
 
+/**
+ * Apply one change to a spawner session's registry under its lock. Writes
+ * atomically (temp file + rename) so a concurrent reader never sees a partial
+ * registry.
+ */
 function mutateRegisteredName(
   artifactDir: string,
   name: string,
@@ -314,14 +313,6 @@ export function resolveNameInRegistry(
   return entry && typeof entry.sessionFile === "string" ? entry : null;
 }
 
-function readEntries(sessionFile: string): SessionEntry[] {
-  const raw = readFileSync(sessionFile, "utf8");
-  return raw
-    .split("\n")
-    .filter((line) => line.trim())
-    .map((line) => JSON.parse(line) as SessionEntry);
-}
-
 /**
  * Read only the first line of a file without loading the whole thing into
  * memory. Session files grow to many MB, but the header we need is always the
@@ -341,13 +332,7 @@ function readFirstLine(path: string, maxBytes = 65536): string | null {
   } catch {
     return null;
   } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        /* ignore */
-      }
-    }
+    if (fd !== undefined) try { closeSync(fd); } catch {}
   }
 }
 
@@ -415,23 +400,14 @@ export function getInheritedSessionEntryIds(sessionFile: string): Set<string> {
  */
 export function countSessionEntryLines(sessionFile: string): number {
   try {
-    const raw = readFileSync(sessionFile, "utf8");
-    // Count non-blank lines, mirroring getNewEntries' `.filter(line => line.trim())`
-    // but skipping the per-line JSON.parse that makes resume slow on big files.
-    let count = 0;
-    for (const line of raw.split("\n")) {
-      if (line.trim()) count++;
-    }
-    return count;
+    return readNonBlankLines(sessionFile).length;
   } catch {
     return 0;
   }
 }
 
 export function getNewEntries(sessionFile: string, afterLine: number): SessionEntry[] {
-  const raw = readFileSync(sessionFile, "utf8");
-  const lines = raw.split("\n").filter((line) => line.trim());
-  return lines.slice(afterLine).map((line) => JSON.parse(line) as SessionEntry);
+  return readNonBlankLines(sessionFile).slice(afterLine).map((line) => JSON.parse(line) as SessionEntry);
 }
 
 /**
@@ -450,13 +426,9 @@ export function findLastAssistantMessage(entries: SessionEntry[]): string | null
     if (msg.message.role !== "assistant") continue;
 
     const texts = msg.message.content
-      .filter(
-        (block) =>
-          block.type === "text" && typeof block.text === "string" && block.text.trim() !== "",
-      )
+      .filter((block) => block.type === "text" && typeof block.text === "string" && block.text.trim() !== "")
       .map((block) => block.text as string);
-
-    if (texts.length > 0 && texts.join("").trim()) return texts.join("\n");
+    if (texts.length > 0) return texts.join("\n");
 
     const stopReason = (msg.message as { stopReason?: unknown }).stopReason;
     const errorMessage = (msg.message as { errorMessage?: unknown }).errorMessage;
@@ -495,6 +467,26 @@ export interface SessionStats {
   compactionCount: number;
 }
 
+export interface SessionStatsOptions {
+  excludeEntryIds?: ReadonlySet<string>;
+  afterEntryCount?: number;
+  /**
+   * Count tool results, compactions and branch summaries that record no
+   * usage as free instead of incomplete. Pi records usage on these only when
+   * they cost something. Assistant turns without usage stay incomplete.
+   */
+  optionalUsageMissingIsFree?: boolean;
+}
+
+/** Parse every entry of a session JSONL, or null if any line is unreadable. */
+export function readSessionEntries(sessionFile: string): SessionEntry[] | null {
+  try {
+    return readNonBlankLines(sessionFile).map((line) => JSON.parse(line) as SessionEntry);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Parse a subagent session JSONL into aggregate stats for display: model,
  * tool-call count, cumulative token usage + cost, and current context size.
@@ -504,24 +496,17 @@ export interface SessionStats {
  */
 export function summarizeSessionStats(
   sessionFile: string,
-  options: {
-    excludeEntryIds?: ReadonlySet<string>;
-    afterEntryCount?: number;
-    /**
-     * Count tool results, compactions and branch summaries that record no
-     * usage as free instead of incomplete. Pi records usage on these only when
-     * they cost something. Assistant turns without usage stay incomplete.
-     */
-    optionalUsageMissingIsFree?: boolean;
-  } = {},
+  options: SessionStatsOptions = {},
 ): SessionStats | null {
-  let entries: SessionEntry[];
-  try {
-    entries = readEntries(sessionFile);
-  } catch {
-    return null;
-  }
+  const entries = readSessionEntries(sessionFile);
+  return entries ? summarizeSessionEntries(entries, options) : null;
+}
 
+/** Summarize entries already read with `readSessionEntries`. */
+export function summarizeSessionEntries(
+  entries: readonly SessionEntry[],
+  options: SessionStatsOptions = {},
+): SessionStats {
   const stats: SessionStats = {
     model: null,
     toolCount: 0,

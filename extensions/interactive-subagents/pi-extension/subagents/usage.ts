@@ -7,6 +7,8 @@ import {
   getInheritedSessionEntryIds,
   getSessionId,
   readNameRegistry,
+  readSessionEntries,
+  summarizeSessionEntries,
   summarizeSessionStats,
   type SessionStats,
 } from "./session.ts";
@@ -50,12 +52,13 @@ function readCachedStats(sessionFile: string): SessionStats | null {
     }
 
     const excludedIds = getInheritedSessionEntryIds(sessionFile);
-    const stats = summarizeSessionStats(sessionFile, { excludeEntryIds: excludedIds });
-    if (!stats) {
+    const entries = readSessionEntries(sessionFile);
+    if (!entries) {
       const retained = cached?.stats ?? readRecordedUsage(sessionFile);
       return retained ? { ...retained, costComplete: false } : null;
     }
-    if (stats.costAvailable) persistRecordedUsage(sessionFile, excludedIds);
+    const stats = summarizeSessionEntries(entries, { excludeEntryIds: excludedIds });
+    if (stats.costAvailable) persistRecordedUsage(sessionFile, entries, excludedIds);
 
     sessionStatsCache.set(key, { size: file.size, mtimeMs: file.mtimeMs, stats });
     return stats;

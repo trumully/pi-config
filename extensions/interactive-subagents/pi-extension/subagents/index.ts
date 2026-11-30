@@ -848,6 +848,20 @@ interface RunningSubagent {
   runMetadata?: RunMetadata;
 }
 
+/** In-memory state for a run whose launch or recovery has been recorded in `meta`. */
+function runningFromMetadata(meta: RunMetadata, name: string, task: string, parentArtifactDir: string): RunningSubagent {
+  return {
+    id: meta.runId, name, task, agent: meta.profile, icon: meta.icon, surface: meta.surface,
+    herdrTabId: meta.herdrTabId, herdrAgentName: meta.herdrAgentName, startTime: meta.startTime,
+    startEntryCount: meta.transcriptOffset, sessionFile: meta.sessionFile,
+    activityFile: meta.activityFile, askFile: meta.askFile, pendingFile: meta.pendingFile,
+    sentinelFile: meta.sentinelFile, usageFile: meta.usageFile, cli: meta.cli,
+    interactive: meta.interactive ?? true, parentSessionId: meta.parentSessionId, parentArtifactDir,
+    ownershipToken: meta.ownerToken, runMetadata: meta,
+    statusState: createStatusState({ source: meta.cli, startTimeMs: meta.startTime }),
+  };
+}
+
 /** All currently running subagents, keyed by id. */
 const runningSubagents = new Map<string, RunningSubagent>();
 
@@ -1796,33 +1810,7 @@ async function launchReservedSubagent(
       running: true, runId: id, taskBrief: params.task, runMetadata: claudeMetadata,
     });
 
-    const running: RunningSubagent = {
-      id,
-      name: params.name,
-      task: params.task,
-      agent: params.agent,
-      icon: agentDefs?.icon,
-      surface,
-      herdrTabId: tabId,
-      herdrAgentName,
-      startTime,
-      startEntryCount: 0,
-      sessionFile: subagentSessionFile,
-      cli: "claude",
-      sentinelFile,
-      askFile: `${sentinelFile}.ask`,
-      pendingFile: `${sentinelFile}.pending`,
-      usageFile: `${sentinelFile}.usage.json`,
-      interactive: effectiveInteractive,
-      parentSessionId,
-      parentArtifactDir,
-      runMetadata: claudeMetadata,
-      statusState: createStatusState({
-        source: "claude",
-        startTimeMs: startTime,
-      }),
-    };
-
+    const running = runningFromMetadata(claudeMetadata, params.name, params.task, parentArtifactDir);
     runningSubagents.set(id, running);
     return running;
   }
@@ -1933,32 +1921,7 @@ async function launchReservedSubagent(
     activityFile, running: true, runId: id, taskBrief: params.task, runMetadata,
   });
 
-  const running: RunningSubagent = {
-    id,
-    name: params.name,
-    task: params.task,
-    agent: params.agent,
-    icon: agentDefs?.icon,
-    surface,
-    herdrTabId: tabId,
-    herdrAgentName,
-    startTime,
-    startEntryCount,
-    sessionFile: subagentSessionFile,
-    activityFile,
-    askFile: `${subagentSessionFile}.ask`,
-    pendingFile: `${subagentSessionFile}.pending`,
-    interactive: effectiveInteractive,
-    parentSessionId,
-    parentArtifactDir,
-    ownershipToken: ownerToken,
-    runMetadata,
-    statusState: createStatusState({
-      source: "pi",
-      startTimeMs: startTime,
-    }),
-  };
-
+  const running = runningFromMetadata(runMetadata, params.name, params.task, parentArtifactDir);
   runningSubagents.set(id, running);
   return running;
 }
@@ -2140,13 +2103,7 @@ async function resumeClaudeSubagent(
   runMetadata.launchConfirmed = true;
   await attempt.recordConfirmed({ usageFile, running: true, taskBrief, runMetadata });
 
-  const running: RunningSubagent = {
-    id, name, task: message, agent: prior.profile, icon: prior.icon, surface, herdrTabId: tabId, herdrAgentName, startTime,
-    startEntryCount: 0, sessionFile: entry.sessionFile, cli: "claude", sentinelFile,
-    askFile: `${sentinelFile}.ask`, pendingFile: `${sentinelFile}.pending`, usageFile, interactive,
-    parentSessionId, parentArtifactDir, runMetadata,
-    statusState: createStatusState({ source: "claude", startTimeMs: startTime }),
-  };
+  const running = runningFromMetadata(runMetadata, name, message, parentArtifactDir);
   runningSubagents.set(id, running);
   startWidgetRefresh();
   startStatusRefresh(pi);
@@ -2474,23 +2431,14 @@ async function watchSubagent(
     }
 
     // Pi subagent result extraction
-    let summary: string;
-    if (existsSync(sessionFile)) {
-      const allEntries = getNewEntries(sessionFile, running.startEntryCount);
-      summary =
-        findLastAssistantMessage(allEntries) ??
-        (result.errorMessage
-          ? `Subagent error: ${result.errorMessage}`
-          : result.exitCode !== 0 && result.exitCode !== null
-            ? `Sub-agent exited with code ${result.exitCode}`
-            : "Sub-agent exited without output");
-    } else {
-      summary = result.errorMessage
-        ? `Subagent error: ${result.errorMessage}`
-        : result.exitCode !== 0 && result.exitCode !== null
-          ? `Sub-agent exited with code ${result.exitCode}`
-          : "Sub-agent exited without output";
-    }
+    const fallbackSummary = result.errorMessage
+      ? `Subagent error: ${result.errorMessage}`
+      : result.exitCode !== 0 && result.exitCode !== null
+        ? `Sub-agent exited with code ${result.exitCode}`
+        : "Sub-agent exited without output";
+    const summary = existsSync(sessionFile)
+      ? findLastAssistantMessage(getNewEntries(sessionFile, running.startEntryCount)) ?? fallbackSummary
+      : fallbackSummary;
 
     const stats = existsSync(sessionFile)
       ? summarizeSessionStats(sessionFile, { afterEntryCount: running.startEntryCount })
@@ -2590,24 +2538,14 @@ async function reconcileParentRuns(pi: ExtensionAPI, ctx: ExtensionContext, pare
 
     const current = resolveNameInRegistry(artifactDir, name);
     if (current?.runId !== meta.runId || !current.running || !isCurrent()) continue;
-    const running: RunningSubagent = {
-      id: meta.runId, name, task: current.taskBrief ?? meta.task, agent: meta.profile, icon: meta.icon, surface: meta.surface,
-      herdrTabId: meta.herdrTabId, herdrAgentName: meta.herdrAgentName, startTime: meta.startTime,
-      startEntryCount: meta.transcriptOffset, sessionFile: meta.sessionFile,
-      activityFile: meta.activityFile, askFile: meta.askFile, pendingFile: meta.pendingFile,
-      sentinelFile: meta.sentinelFile, usageFile: meta.usageFile, cli: meta.cli,
-      interactive: meta.interactive ?? true, parentSessionId, parentArtifactDir: artifactDir,
-      ownershipToken: meta.ownerToken, runMetadata: meta,
-      statusState: createStatusState({ source: meta.cli, startTimeMs: meta.startTime }),
-    };
+    const running = runningFromMetadata(meta, name, current.taskBrief ?? meta.task, artifactDir);
     runningSubagents.set(running.id, running);
     const watcherAbort = new AbortController();
     running.abortController = watcherAbort;
     watchSubagent(running, watcherAbort.signal).then((result) => {
       if (result.detached) return;
-      const summary = result.summary;
       completeRun(artifactDir, running, () => {
-        deliverSubagentResult(pi, running.id, resolveResultPresentation({ ...result, summary }, name), {
+        deliverSubagentResult(pi, running.id, resolveResultPresentation(result, name), {
           parentSessionId, name, task: running.task, agent: running.agent, exitCode: result.exitCode,
           elapsed: result.elapsed, sessionFile: result.sessionFile ?? meta.sessionFile,
           ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
@@ -2724,30 +2662,23 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   // by which extensions are loaded into the child (default-deny --no-extensions
   // + explicit -e). See launchSubagent().
 
+  const subagentToolGuidance =
+    "Spawn a Pi or Claude Code sub-agent in Herdr. In herdr-app, children appear in the native agents list and can be peeked or kept as panes. Legacy Herdr uses tabs and nested splits. " +
+    "The model argument is Pi-only. Never supply a model override for a Claude Code profile; its model is fixed by the profile and overrides are rejected. " +
+    "Supply effort only when the user explicitly requests an effort level; otherwise omit it to use the profile default. It sets Pi's thinking level or Claude Code's effort. Do not infer an override from task complexity. " +
+    "This is a fire-and-forget async tool: the call returns immediately with only an acknowledgement. " +
+    "When the sub-agent finishes, the harness AUTOMATICALLY delivers its result as a steer message that wakes you up and starts a new turn - you do not need to do anything to receive it. " +
+    "DO NOT write polling loops, sleep/wait commands, tail/watch scripts, or repeatedly read session/log files to detect completion. DO NOT call subagents_list or any other tool to 'check' status. All of that is wasted work - the harness handles delivery for you. " +
+    "Wait for the completion message before reporting results. Once it arrives, use the findings to answer the user's request. " +
+    "After spawning, either end your turn immediately, or work on other independent tasks (including spawning more subagents in parallel). The harness will wake you with the result when it is ready. " +
+    "For reliable delegation, give each child a self-contained brief with the goal, bounded scope/ownership, relevant context, permissions, completion criteria, and concise return format. Before assigning work, compare its required actions with the agent's declared tools and stated limits. If part of the work does not fit, split it off or choose a suitable agent; preserve every permission and scope restriction. Use short names, delegate independent work in parallel, keep nesting shallow, and avoid redundant status or review requests. Ask only about material scope, correctness, permission, or cost decisions; otherwise make reasonable scoped assumptions. If a child is blocked, ask for useful partial findings and the smallest next step.";
+
   // ── subagent tool ──
   pi.registerTool({
       name: "subagent",
       label: "Subagent",
-      description:
-        "Spawn a Pi or Claude Code sub-agent in Herdr. In herdr-app, children appear in the native agents list and can be peeked or kept as panes. Legacy Herdr uses tabs and nested splits. " +
-        "The model argument is Pi-only. Never supply a model override for a Claude Code profile; its model is fixed by the profile and overrides are rejected. " +
-        "Supply effort only when the user explicitly requests an effort level; otherwise omit it to use the profile default. It sets Pi's thinking level or Claude Code's effort. Do not infer an override from task complexity. " +
-        "This is a fire-and-forget async tool: the call returns immediately with only an acknowledgement. " +
-        "When the sub-agent finishes, the harness AUTOMATICALLY delivers its result as a steer message that wakes you up and starts a new turn - you do not need to do anything to receive it. " +
-        "DO NOT write polling loops, sleep/wait commands, tail/watch scripts, or repeatedly read session/log files to detect completion. DO NOT call subagents_list or any other tool to 'check' status. All of that is wasted work - the harness handles delivery for you. " +
-        "Wait for the completion message before reporting results. Once it arrives, use the findings to answer the user's request. " +
-        "After spawning, either end your turn immediately, or work on other independent tasks (including spawning more subagents in parallel). The harness will wake you with the result when it is ready. " +
-        "For reliable delegation, give each child a self-contained brief with the goal, bounded scope/ownership, relevant context, permissions, completion criteria, and concise return format. Before assigning work, compare its required actions with the agent's declared tools and stated limits. If part of the work does not fit, split it off or choose a suitable agent; preserve every permission and scope restriction. Use short names, delegate independent work in parallel, keep nesting shallow, and avoid redundant status or review requests. Ask only about material scope, correctness, permission, or cost decisions; otherwise make reasonable scoped assumptions. If a child is blocked, ask for useful partial findings and the smallest next step.",
-      promptSnippet:
-        "Spawn a Pi or Claude Code sub-agent in Herdr. In herdr-app, children appear in the native agents list and can be peeked or kept as panes. Legacy Herdr uses tabs and nested splits. " +
-        "The model argument is Pi-only. Never supply a model override for a Claude Code profile; its model is fixed by the profile and overrides are rejected. " +
-        "Supply effort only when the user explicitly requests an effort level; otherwise omit it to use the profile default. It sets Pi's thinking level or Claude Code's effort. Do not infer an override from task complexity. " +
-        "This is a fire-and-forget async tool: the call returns immediately with only an acknowledgement. " +
-        "When the sub-agent finishes, the harness AUTOMATICALLY delivers its result as a steer message that wakes you up and starts a new turn - you do not need to do anything to receive it. " +
-        "DO NOT write polling loops, sleep/wait commands, tail/watch scripts, or repeatedly read session/log files to detect completion. DO NOT call subagents_list or any other tool to 'check' status. All of that is wasted work - the harness handles delivery for you. " +
-        "Wait for the completion message before reporting results. Once it arrives, use the findings to answer the user's request. " +
-        "After spawning, either end your turn immediately, or work on other independent tasks (including spawning more subagents in parallel). The harness will wake you with the result when it is ready. " +
-        "For reliable delegation, give each child a self-contained brief with the goal, bounded scope/ownership, relevant context, permissions, completion criteria, and concise return format. Before assigning work, compare its required actions with the agent's declared tools and stated limits. If part of the work does not fit, split it off or choose a suitable agent; preserve every permission and scope restriction. Use short names, delegate independent work in parallel, keep nesting shallow, and avoid redundant status or review requests. Ask only about material scope, correctness, permission, or cost decisions; otherwise make reasonable scoped assumptions. If a child is blocked, ask for useful partial findings and the smallest next step.",
+      description: subagentToolGuidance,
+      promptSnippet: subagentToolGuidance,
       parameters: SubagentParams,
 
       async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -3288,7 +3219,6 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         // mutating the same .jsonl corrupts it. Steer it by name instead.
         for (const r of runningSubagents.values()) {
           if (resolve(r.sessionFile) === resolve(sessionPath)) {
-            const err = `Subagent "${requestedName}" is still running as "${r.name}". Your message will steer it; resending as a steer.`;
             return handleSubagentSteer({ name: r.name, message });
           }
         }
@@ -3398,31 +3328,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         await attempt.recordConfirmed({ sessionFile: sessionPath, sessionId: resumedSessionId, running: true, taskBrief: params.intent === "task" ? message : entry.taskBrief, runMetadata });
 
         // Register as a running subagent for widget tracking
-        const running: RunningSubagent = {
-          id,
-          name,
-          task: message,
-          agent: loadout.agent ?? undefined,
-          icon: runMetadata.icon,
-          surface,
-          herdrTabId: tabId,
-          herdrAgentName,
-          startTime,
-          startEntryCount: entryCountBefore,
-          sessionFile: sessionPath,
-          activityFile,
-          askFile: `${sessionPath}.ask`,
-          pendingFile: `${sessionPath}.pending`,
-          interactive,
-          parentSessionId,
-          parentArtifactDir,
-          ownershipToken: ownerToken,
-          runMetadata,
-          statusState: createStatusState({
-            source: "pi",
-            startTimeMs: startTime,
-          }),
-        };
+        const running = runningFromMetadata(runMetadata, name, message, parentArtifactDir);
         runningSubagents.set(id, running);
         const resumeMetadata: Partial<NameRegistryEntry> = {
           sessionFile: sessionPath,

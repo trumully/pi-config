@@ -117,18 +117,11 @@ let binding: MailboxBinding | null = null;
 const itemStates = new Map<string, ItemState>();
 const warned = new Set<string>();
 
-function markInFlight(id: string, now: number): void {
-  itemStates.set(id, { phase: "in-flight", sentAt: now });
-}
-
-function markAcknowledged(id: string): void {
-  itemStates.set(id, { phase: "acknowledged" });
-}
-
 /** IN_FLIGHT -> PENDING. Never reopens an acknowledged item. */
 function returnToPending(id: string): void {
   if (itemStates.get(id)?.phase === "in-flight") itemStates.delete(id);
 }
+
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
 function cancelRetry(): void {
@@ -186,7 +179,7 @@ function acknowledge(target: MailboxBinding, id: string): void {
     // Still suppressed: the persisted entry is checked before any resend.
     warnOnce(`remove:${id}`, `Could not remove acknowledged mailbox item ${id}: ${error?.message ?? String(error)}`);
   }
-  markAcknowledged(id);
+  itemStates.set(id, { phase: "acknowledged" });
 }
 
 /** Send only PENDING items; IN_FLIGHT and ACKNOWLEDGED items are left alone. */
@@ -196,7 +189,7 @@ function dispatch(target: MailboxBinding, item: DeliveryItem, persisted: Set<str
     return;
   }
   if (itemStates.has(item.id)) return;
-  markInFlight(item.id, Date.now());
+  itemStates.set(item.id, { phase: "in-flight", sentAt: Date.now() });
   try {
     target.send(item);
   } catch (error: any) {
@@ -228,18 +221,21 @@ export function enqueueDelivery(item: Omit<DeliveryItem, "createdAt">): EnqueueR
   return created ? "queued" : "duplicate";
 }
 
+function listItems(target: MailboxBinding): DeliveryItem[] | null {
+  try {
+    return target.store.list();
+  } catch (error: any) {
+    warnOnce("list", `Could not read the subagent mailbox: ${error?.message ?? String(error)}`);
+    return null;
+  }
+}
+
 /** Acknowledge every pending item that already has a persisted transcript entry. */
 export function reconcilePersisted(): void {
   const target = binding;
   if (!target) return;
-  let items: DeliveryItem[];
-  try {
-    items = target.store.list();
-  } catch (error: any) {
-    warnOnce("list", `Could not read the subagent mailbox: ${error?.message ?? String(error)}`);
-    return;
-  }
-  if (items.length === 0) return;
+  const items = listItems(target);
+  if (!items?.length) return;
   const persisted = persistedDeliveryIds(target);
   for (const item of items) if (persisted.has(item.id)) acknowledge(target, item.id);
 }
@@ -256,11 +252,8 @@ export function replayPending(now = Date.now()): void {
     scheduleRetry();
     return;
   }
-  let items: DeliveryItem[];
-  try {
-    items = target.store.list();
-  } catch (error: any) {
-    warnOnce("list", `Could not read the subagent mailbox: ${error?.message ?? String(error)}`);
+  const items = listItems(target);
+  if (!items) {
     scheduleRetry();
     return;
   }

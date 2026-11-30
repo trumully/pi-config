@@ -13,7 +13,8 @@ import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import { buildPromptAgentArgs } from "../pi-extension/subagents/herdr.ts";
 import { herdrCore } from "../pi-extension/subagents/herdr-core.ts";
 import { bindMailbox, createFileDeliveryStore, unbindMailbox } from "../pi-extension/subagents/delivery.ts";
-import { finishRegisteredRun, readNameRegistry, readSubagentLoadout, registerName, summarizeSessionStats, writeSubagentLoadout, type SubagentLoadout } from "../pi-extension/subagents/session.ts";
+import { finishRegisteredRun, readNameRegistry, readSessionEntries, readSubagentLoadout, registerName, summarizeSessionStats, writeSubagentLoadout, type SubagentLoadout } from "../pi-extension/subagents/session.ts";
+import { persistRecordedUsage, readRecordedUsage } from "../pi-extension/subagents/recorded-usage.ts";
 import { collectSubagentUsage, readRunUsage } from "../pi-extension/subagents/usage.ts";
 import {
   readClaudeCostEstimate,
@@ -1762,6 +1763,68 @@ describe("per-run widget usage", () => {
       assert.deepEqual(readRunUsage({ sessionFile, startEntryCount: 0, usageFile }).usage, {
         inputTokens: 16, outputTokens: 9, cost: null, costEstimated: true, costComplete: false,
       });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("recorded subagent usage", () => {
+  const usageLine = (id: string, input: number, output: number, cost: number) => JSON.stringify({
+    type: "usage", id, usage: { input, output, cost: { total: cost } },
+  });
+
+  it("keeps a forked child's own footer usage, as an incomplete total, after its transcript is gone", () => {
+    const directory = mkdtempSync(join(tmpdir(), "recorded-usage-"));
+    const sessionFile = join(directory, "child.jsonl");
+    const artifactDir = join(directory, "artifacts", "parent");
+    writeFileSync(sessionFile, [
+      JSON.stringify({ type: "session", id: "child", parentSession: join(directory, "parent.jsonl"), inheritedEntryIds: ["inherited"] }),
+      usageLine("inherited", 9000, 9000, 9),
+      usageLine("own", 100, 20, 0.5),
+    ].join("\n") + "\n");
+    registerName(artifactDir, "Worker", { sessionFile, sessionId: "child", running: false });
+    try {
+      const live = collectSubagentUsage(artifactDir);
+      assert.equal(live.cost, 0.5);
+      assert.equal(live.costComplete, true);
+      rmSync(sessionFile);
+      const recovered = collectSubagentUsage(artifactDir);
+      assert.equal(recovered.inputTokens, 100);
+      assert.equal(recovered.cost, 0.5);
+      assert.equal(recovered.costComplete, false);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("records exactly the entries that were summarized, not later appends", () => {
+    const directory = mkdtempSync(join(tmpdir(), "recorded-usage-"));
+    const sessionFile = join(directory, "child.jsonl");
+    const lines = [JSON.stringify({ type: "session", id: "child" }), usageLine("a", 100, 10, 0.5)];
+    writeFileSync(sessionFile, lines.join("\n") + "\n");
+    try {
+      const entries = readSessionEntries(sessionFile);
+      assert.ok(entries);
+      writeFileSync(sessionFile, [...lines, usageLine("b", 50, 5, 0.25)].join("\n") + "\n");
+      persistRecordedUsage(sessionFile, entries, new Set());
+      assert.equal(readRecordedUsage(sessionFile)?.cost, 0.5);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("records nothing for a legacy fork whose parent transcript is missing", () => {
+    const directory = mkdtempSync(join(tmpdir(), "recorded-usage-"));
+    const sessionFile = join(directory, "child.jsonl");
+    writeFileSync(sessionFile, [
+      JSON.stringify({ type: "session", id: "child", parentSession: join(directory, "missing-parent.jsonl") }),
+      usageLine("maybe-inherited", 9000, 9000, 9),
+    ].join("\n") + "\n");
+    try {
+      persistRecordedUsage(sessionFile, readSessionEntries(sessionFile)!, new Set());
+      assert.equal(existsSync(`${sessionFile}.recorded-usage.jsonl`), false);
+      assert.equal(readRecordedUsage(sessionFile), null);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

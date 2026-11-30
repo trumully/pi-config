@@ -75,26 +75,22 @@ export function getProactiveHandoffStatus(
 export interface RunTimerState {
   sessionId: string | null;
   startedAt: number | null;
-  lastDurationMs: number | null;
 }
 
 export function createRunTimerState(): RunTimerState {
-  return { sessionId: null, startedAt: null, lastDurationMs: null };
+  return { sessionId: null, startedAt: null };
 }
 
 export function resetRunTimerState(state: RunTimerState, sessionId: string | null = null): void {
   state.sessionId = sessionId;
   state.startedAt = null;
-  state.lastDurationMs = null;
 }
 
 export function startRunTimer(state: RunTimerState, now = Date.now()): void {
   if (state.startedAt === null) state.startedAt = now;
 }
 
-export function settleRunTimer(state: RunTimerState, now = Date.now()): void {
-  if (state.startedAt === null) return;
-  state.lastDurationMs = Math.max(0, now - state.startedAt);
+export function settleRunTimer(state: RunTimerState): void {
   state.startedAt = null;
 }
 
@@ -106,12 +102,7 @@ export function formatElapsedDuration(milliseconds: number): string {
 }
 
 export function getRunTimerLabel(state: RunTimerState, now = Date.now()): string | null {
-  if (state.startedAt !== null) {
-    return `Running ${formatElapsedDuration(now - state.startedAt)}`;
-  }
-  return state.lastDurationMs === null
-    ? null
-    : `Ran for ${formatElapsedDuration(state.lastDurationMs)}`;
+  return state.startedAt === null ? null : `Running ${formatElapsedDuration(now - state.startedAt)}`;
 }
 
 export interface FooterTextHelpers {
@@ -240,5 +231,3 @@ export function formatUsageFooterLines(
 
   return [theme.fg("muted", line1), styledParts.join("")];
 }
-
-

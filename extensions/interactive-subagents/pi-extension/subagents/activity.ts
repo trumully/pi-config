@@ -103,27 +103,19 @@ function requireObject(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
-function validateFiniteNumber(object: Record<string, unknown>, fieldName: string): string | null {
-  return Number.isFinite(object[fieldName]) ? null : `${fieldName} must be finite`;
-}
-
-function validateOptionalFiniteNumber(object: Record<string, unknown>, fieldName: string): string | null {
+function fieldError(
+  object: Record<string, unknown>,
+  fieldName: string,
+  valid: (value: unknown) => boolean,
+  requirement: string,
+  optional = false,
+): string | null {
   const value = object[fieldName];
-  return value == null || Number.isFinite(value) ? null : `${fieldName} must be finite when present`;
+  if (optional && value == null) return null;
+  return valid(value) ? null : `${fieldName} must be ${requirement}${optional ? " when present" : ""}`;
 }
 
-function validateInteger(object: Record<string, unknown>, fieldName: string): string | null {
-  return Number.isInteger(object[fieldName]) ? null : `${fieldName} must be an integer`;
-}
-
-function validateOptionalInteger(object: Record<string, unknown>, fieldName: string): string | null {
-  const value = object[fieldName];
-  return value == null || Number.isInteger(value) ? null : `${fieldName} must be an integer when present`;
-}
-
-function validateBoolean(object: Record<string, unknown>, fieldName: string): string | null {
-  return typeof object[fieldName] === "boolean" ? null : `${fieldName} must be a boolean`;
-}
+const isBoolean = (value: unknown) => typeof value === "boolean";
 
 function validateOptionalActivityString(object: Record<string, unknown>, fieldName: string): string | null {
   const value = object[fieldName];
@@ -157,18 +149,18 @@ function validateActivity(value: unknown, expectedRunningChildId: string): Activ
   }
 
   const validationError = [
-    validateFiniteNumber(object, "createdAt"),
-    validateFiniteNumber(object, "updatedAt"),
-    validateInteger(object, "sequence"),
-    validateBoolean(object, "agentActive"),
-    validateBoolean(object, "turnActive"),
-    validateBoolean(object, "providerActive"),
-    validateBoolean(object, "toolActive"),
-    validateOptionalFiniteNumber(object, "activeSince"),
-    validateOptionalFiniteNumber(object, "waitingSince"),
-    validateOptionalInteger(object, "turnIndex"),
-    validateOptionalFiniteNumber(object, "toolStartedAt"),
-    validateOptionalFiniteNumber(object, "toolEndedAt"),
+    fieldError(object, "createdAt", Number.isFinite, "finite"),
+    fieldError(object, "updatedAt", Number.isFinite, "finite"),
+    fieldError(object, "sequence", Number.isInteger, "an integer"),
+    fieldError(object, "agentActive", isBoolean, "a boolean"),
+    fieldError(object, "turnActive", isBoolean, "a boolean"),
+    fieldError(object, "providerActive", isBoolean, "a boolean"),
+    fieldError(object, "toolActive", isBoolean, "a boolean"),
+    fieldError(object, "activeSince", Number.isFinite, "finite", true),
+    fieldError(object, "waitingSince", Number.isFinite, "finite", true),
+    fieldError(object, "turnIndex", Number.isInteger, "an integer", true),
+    fieldError(object, "toolStartedAt", Number.isFinite, "finite", true),
+    fieldError(object, "toolEndedAt", Number.isFinite, "finite", true),
     validateOptionalActivityString(object, "messageEventType"),
     validateOptionalActivityString(object, "toolCallId"),
     validateOptionalActivityString(object, "toolName"),
@@ -197,9 +189,7 @@ export function isSubagentProgress(value: unknown): value is SubagentProgress {
 export function progressIndicators(progress: SubagentProgress | undefined, now: number): string[] {
   if (!isSubagentProgress(progress) || now < progress.updatedAt
     || now - progress.updatedAt > SUBAGENT_PROGRESS_STALE_MS) return [];
-  const indicators: string[] = [];
-  if (progress.activeChildren > 0) indicators.push(`↳ ${progress.activeChildren}`);
-  return indicators;
+  return progress.activeChildren > 0 ? [`↳ ${progress.activeChildren}`] : [];
 }
 
 export function readSubagentActivityFile(
@@ -252,38 +242,10 @@ export function writeSubagentActivityFile(activityFile: string, activity: Subage
     writeFileSync(tempFile, `${JSON.stringify(activity)}\n`, "utf8");
     renameReplacingLockedFile(tempFile, activityFile);
   } catch (error) {
-    try {
-      unlinkSync(tempFile);
-    } catch (cleanupError) {
-      // Temp cleanup is best effort; preserve the original write/rename failure
-      void cleanupError;
-    }
+    // Temp cleanup is best effort; preserve the original write/rename failure.
+    try { unlinkSync(tempFile); } catch {}
     throw error;
   }
-}
-
-function createNoopRecorder(): SubagentActivityRecorder {
-  return {
-    reportProgress() {},
-    sessionStart() {},
-    input() {},
-    beforeAgentStart() {},
-    agentStart() {},
-    agentEndWaiting() {},
-    agentEndDone() {},
-    turnStart() {},
-    turnEnd() {},
-    beforeProviderRequest() {},
-    afterProviderResponse() {},
-    messageUpdate() {},
-    toolExecutionStart() {},
-    toolCall() {},
-    toolExecutionUpdate() {},
-    toolResult() {},
-    toolExecutionEnd() {},
-    askQuestion() {},
-    sessionShutdown() {},
-  };
 }
 
 type ToolActivityEvent =
@@ -500,98 +462,71 @@ export function transitionActivity(
   return { machine: { snapshot: next, rest }, effect: { kind: "write", flush, final } };
 }
 
-type FlushState =
-  | { kind: "idle" }
-  | { kind: "scheduled"; timer: ReturnType<typeof setTimeout> };
-
-type DisableReason = "final" | "replaced" | "write-failed";
-
-type RecorderMode =
-  | { kind: "recording"; flush: FlushState; failures: number; lastFlushAt: number }
-  | { kind: "disabled"; reason: DisableReason };
-
-type RecordingMode = Extract<RecorderMode, { kind: "recording" }>;
-
 export function createSubagentActivityRecorder(params: {
   runningChildId?: string;
   activityFile?: string;
   now?: () => number;
 }): SubagentActivityRecorder {
-  const runningChildId = params.runningChildId?.trim();
-  const activityFile = params.activityFile?.trim();
-  if (!runningChildId || !activityFile) return createNoopRecorder();
-
+  const runningChildId = params.runningChildId?.trim() ?? "";
+  const activityFile = params.activityFile?.trim() ?? "";
   const now = params.now ?? (() => Date.now());
   let machine = initialActivityMachine(runningChildId, now());
-  let mode: RecorderMode = { kind: "recording", flush: { kind: "idle" }, failures: 0, lastFlushAt: 0 };
+  // Null when unconfigured, after the final write, after replacement, or after repeated write failures.
+  let recording: { timer?: ReturnType<typeof setTimeout>; failures: number; lastFlushAt: number } | null =
+    runningChildId && activityFile ? { failures: 0, lastFlushAt: 0 } : null;
 
-  function recording(): RecordingMode | null {
-    return mode.kind === "recording" ? mode : null;
-  }
-
-  function disable(reason: DisableReason): void {
-    const current = recording();
-    if (!current) return;
-    if (current.flush.kind === "scheduled") clearTimeout(current.flush.timer);
-    mode = { kind: "disabled", reason };
+  function stop(): void {
+    clearTimeout(recording?.timer);
+    recording = null;
   }
 
   function write(): void {
-    const current = recording();
-    if (!current) return;
+    if (!recording) return;
     try {
       writeSubagentActivityFile(activityFile, machine.snapshot);
-      current.lastFlushAt = now();
-      current.failures = 0;
+      recording.lastFlushAt = now();
+      recording.failures = 0;
     } catch {
-      current.failures += 1;
-      if (current.failures >= MAX_WRITE_FAILURES) disable("write-failed");
+      if (++recording.failures >= MAX_WRITE_FAILURES) stop();
     }
   }
 
   function flushImmediately(): void {
-    const current = recording();
-    if (!current) return;
-    if (current.flush.kind === "scheduled") {
-      clearTimeout(current.flush.timer);
-      current.flush = { kind: "idle" };
-    }
+    if (!recording) return;
+    clearTimeout(recording.timer);
+    recording.timer = undefined;
     write();
   }
 
   function flushThrottled(): void {
-    const current = recording();
-    if (!current || current.flush.kind === "scheduled") return;
-    const remainingMs = Math.max(0, ACTIVITY_UPDATE_THROTTLE_MS - (now() - current.lastFlushAt));
+    if (!recording || recording.timer) return;
+    const remainingMs = Math.max(0, ACTIVITY_UPDATE_THROTTLE_MS - (now() - recording.lastFlushAt));
     if (remainingMs === 0) {
       write();
       return;
     }
-    current.flush = {
-      kind: "scheduled",
-      timer: setTimeout(() => {
-        current.flush = { kind: "idle" };
-        write();
-      }, remainingMs),
-    };
+    recording.timer = setTimeout(() => {
+      if (recording) recording.timer = undefined;
+      write();
+    }, remainingMs);
   }
 
   function dispatch(input: ActivityInput): void {
-    if (!recording()) return;
+    if (!recording) return;
     const step = transitionActivity(machine, input, now());
     machine = step.machine;
     if (step.effect.kind === "stop") {
-      disable("replaced");
+      stop();
       return;
     }
     if (step.effect.flush === "immediate") flushImmediately();
     else flushThrottled();
-    if (step.effect.final) disable("final");
+    if (step.effect.final) stop();
   }
 
   return {
     reportProgress(activeChildren) {
-      if (!recording()) return;
+      if (!recording) return;
       const progress = { updatedAt: now(), activeChildren };
       if (!isSubagentProgress(progress)) return;
       machine = { ...machine, snapshot: { ...machine.snapshot, progress } };

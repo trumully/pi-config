@@ -413,13 +413,3 @@ function renderCompactRow(
   // Guards widths too small for the profile badge and status together.
   return visibleWidth(line) > width ? truncateToWidth(line, width, ELLIPSIS) : line;
 }
-
-/** A themed status glyph for the full widget mode. */
-export function widgetStatusIcon(
-  kind: WidgetStatusKind,
-  theme: WidgetTheme,
-  icons: StatusIconSet,
-  now: number,
-): string {
-  return theme.fg(kindColor(kind), statusGlyph(GLYPHS[icons], kind, now));
-}
