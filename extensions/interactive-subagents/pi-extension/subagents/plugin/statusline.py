@@ -17,6 +17,43 @@ VERSION = 1
 SOURCE = "claude-code-statusline"
 
 
+def valid_cost(value: object) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(value)
+        and value >= 0
+    )
+
+
+def cumulative_cost(destination: Path, session_id: str, reported_cost: float) -> float:
+    """Carry earlier same-session cost across a counter reset after compaction."""
+    try:
+        previous = json.loads(destination.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return reported_cost
+    if (
+        not isinstance(previous, dict)
+        or previous.get("source") != SOURCE
+        or previous.get("sessionId") != session_id
+        or not valid_cost(previous.get("cost"))
+    ):
+        return reported_cost
+
+    previous_total = float(previous["cost"])
+    previous_reported = previous.get("reportedCost")
+    if valid_cost(previous_reported):
+        base = max(0.0, previous_total - float(previous_reported))
+    else:
+        # Older sidecars contain the last raw snapshot as their total.
+        previous_reported = previous_total
+        base = 0.0
+
+    if reported_cost < previous_reported:
+        base = previous_total
+    return base + reported_cost
+
+
 def main() -> None:
     usage_file = os.environ.get("PI_CLAUDE_USAGE_FILE")
     if not usage_file:
@@ -40,11 +77,13 @@ def main() -> None:
 
         destination = Path(usage_file)
         destination.parent.mkdir(parents=True, exist_ok=True)
+        tracked_cost = cumulative_cost(destination, session_id, cost)
         record = {
             "version": VERSION,
             "source": SOURCE,
             "estimated": True,
-            "cost": cost,
+            "cost": tracked_cost,
+            "reportedCost": cost,
             "costAvailable": True,
             "inputTokens": None,
             "outputTokens": None,

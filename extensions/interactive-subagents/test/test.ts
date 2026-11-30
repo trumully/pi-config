@@ -995,7 +995,7 @@ describe("interactive subagents smoke tests", () => {
         assert.equal("transcript_path" in record, false);
         assert.equal("current_usage" in record, false);
         const totals = collectSubagentUsage(artifactDir);
-        assert.equal(totals.cost, cost, "snapshots replace the previous cumulative amount");
+        assert.equal(totals.cost, cost, "the latest non-reset cumulative snapshot is retained");
         assert.equal(totals.costAvailable, true);
         assert.equal(totals.costComplete, true, "a known live estimate is currently complete");
         assert.equal(totals.runningCount, 1);
@@ -1052,6 +1052,43 @@ describe("interactive subagents smoke tests", () => {
       assert.equal(other.sessionId, "claude-live-2");
       assert.equal(other.cost, 0.01);
       assert.equal(other.inputTokens, 2, "do not merge tokens across different Claude sessions");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps Claude subagent cost cumulative when status-line cost resets after auto-compaction", () => {
+    const directory = mkdtempSync(join(tmpdir(), "claude-cost-compaction-reset-"));
+    const usageFile = join(directory, "child.usage.json");
+    const artifactDir = join(directory, "artifacts", "parent");
+    const script = resolve(dirname(fileURLToPath(import.meta.url)), "../pi-extension/subagents/plugin/statusline.py");
+    const publishCost = (cost: number) => execFileSync("uv", ["run", "--no-project", script], {
+      input: JSON.stringify({ session_id: "claude-session", cost: { total_cost_usd: cost } }),
+      env: { ...process.env, PI_CLAUDE_USAGE_FILE: usageFile },
+      timeout: 15_000,
+      windowsHide: true,
+    });
+
+    try {
+      registerName(artifactDir, "ClaudeWorker", {
+        sessionFile: join(directory, "not-a-pi-session.jsonl"),
+        sessionId: null,
+        usageFile,
+        running: true,
+      });
+      publishCost(0.137);
+      publishCost(0.01); // Claude's status-line counter restarted after compaction.
+      publishCost(0.02);
+      const live = readClaudeUsageSidecar(usageFile)!;
+      assert.ok(Math.abs((collectSubagentUsage(artifactDir).cost ?? 0) - 0.157) < 1e-9);
+
+      const finalFile = join(directory, "final.jsonl");
+      writeFileSync(finalFile, JSON.stringify({
+        type: "cost-state", sessionId: "claude-session", totalCostUSD: 0.01,
+        hasUnknownModelCost: false, modelUsage: { model: { inputTokens: 1 } },
+      }));
+      const final = readClaudeCostEstimate(finalFile)!;
+      assert.ok(Math.abs((reconcileClaudeCostEstimates(live, final)?.cost ?? 0) - 0.157) < 1e-9);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

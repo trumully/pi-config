@@ -76,7 +76,7 @@ export function readClaudeCostEstimate(transcriptFile: string | null): ClaudeCos
   };
 }
 
-/** Prefer final Claude totals, but retain the latest live cost when no final cost exists. */
+/** Keep the larger known cost for one session; explicit unknown final costs stay unknown. */
 export function reconcileClaudeCostEstimates(
   live: ClaudeCostEstimate | null,
   final: ClaudeCostEstimate | null,
@@ -92,10 +92,17 @@ export function reconcileClaudeCostEstimates(
 
   const finalCostAvailable = final.costAvailable && nonnegativeNumber(final.cost) !== null;
   const liveCostAvailable = live.costAvailable && nonnegativeNumber(live.cost) !== null;
+  const cost = finalCostAvailable && liveCostAvailable
+    ? Math.max(final.cost!, live.cost!)
+    : finalCostAvailable
+      ? final.cost
+      : liveCostAvailable
+        ? live.cost
+        : null;
   return {
     estimated: true,
-    cost: finalCostAvailable ? final.cost : liveCostAvailable ? live.cost : null,
-    costAvailable: finalCostAvailable || liveCostAvailable,
+    cost,
+    costAvailable: cost !== null,
     inputTokens: final.inputTokens ?? live.inputTokens,
     outputTokens: final.outputTokens ?? live.outputTokens,
     cacheReadTokens: final.cacheReadTokens ?? live.cacheReadTokens,
