@@ -3478,7 +3478,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     if (!details) return undefined;
 
     return {
-      render(width: number): string[] {
+      render(width: number): readonly string[] {
         const name = details.name ?? "subagent";
         const failed =
           (details.exitCode != null && details.exitCode !== 0) ||

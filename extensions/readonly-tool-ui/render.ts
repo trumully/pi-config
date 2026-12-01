@@ -40,7 +40,7 @@ export function quoteArg(arg: string): string {
 /** Builds its text at layout time so the row always fits the width Pi gives it. */
 class FittedText extends Text {
   build: (width: number) => string = () => "";
-  override render(width: number): string[] {
+  override render(width: number): readonly string[] {
     if (width <= 0) return [];
     this.setText(this.build(width));
     return super.render(width);
