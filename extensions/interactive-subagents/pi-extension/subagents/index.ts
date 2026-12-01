@@ -2662,23 +2662,46 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   // by which extensions are loaded into the child (default-deny --no-extensions
   // + explicit -e). See launchSubagent().
 
+  // Shared by both tools' descriptions and guidelines, so it names both tools.
+  const subagentContextRule =
+    "In subagent tasks and subagent_message messages, send the minimum context the child needs to do its assignment or decide its next step. " +
+    "Cite exact file paths and line ranges the child can read instead of copying conversation history or file contents, and omit unrelated discussion, transcripts and tool output.";
+
   const subagentToolGuidance =
-    "Spawn a Pi or Claude Code sub-agent in Herdr. In herdr-app, children appear in the native agents list and can be peeked or kept as panes. Legacy Herdr uses tabs and nested splits. " +
-    "The model argument is Pi-only. Never supply a model override for a Claude Code profile; its model is fixed by the profile and overrides are rejected. " +
-    "Supply effort only when the user explicitly requests an effort level; otherwise omit it to use the profile default. It sets Pi's thinking level or Claude Code's effort. Do not infer an override from task complexity. " +
-    "This is a fire-and-forget async tool: the call returns immediately with only an acknowledgement. " +
-    "When the sub-agent finishes, the harness AUTOMATICALLY delivers its result as a steer message that wakes you up and starts a new turn - you do not need to do anything to receive it. " +
-    "DO NOT write polling loops, sleep/wait commands, tail/watch scripts, or repeatedly read session/log files to detect completion. DO NOT call subagents_list or any other tool to 'check' status. All of that is wasted work - the harness handles delivery for you. " +
-    "Wait for the completion message before reporting results. Once it arrives, use the findings to answer the user's request. " +
-    "After spawning, either end your turn immediately, or work on other independent tasks (including spawning more subagents in parallel). The harness will wake you with the result when it is ready. " +
-    "For reliable delegation, give each child a self-contained brief with the goal, bounded scope/ownership, relevant context, permissions, completion criteria, and concise return format. Before assigning work, compare its required actions with the agent's declared tools and stated limits. If part of the work does not fit, split it off or choose a suitable agent; preserve every permission and scope restriction. Use short names, delegate independent work in parallel, keep nesting shallow, and avoid redundant status or review requests. Ask only about material scope, correctness, permission, or cost decisions; otherwise make reasonable scoped assumptions. If a child is blocked, ask for useful partial findings and the smallest next step.";
+    "Spawn a Pi or Claude Code sub-agent in Herdr. " +
+    "`model` is Pi-only; never pass it for a Claude Code profile, which fixes its own model and rejects overrides. " +
+    "Pass `effort` (Pi thinking level or Claude Code effort) only when the user explicitly requests an effort level; otherwise omit it to use the profile default. Never infer it from task complexity. " +
+    "The call returns an acknowledgement. When the child finishes, its result arrives automatically as a steer message that starts a new turn. " +
+    "After spawning, end your turn or work on an independent task. Report results when the completion message arrives. " +
+    "Do not poll, sleep, tail or watch logs, read session files, or call subagents_list or any other tool to check completion. " +
+    "Fresh launches omit the parent conversation by default. A Pi profile can opt in with `session-mode: fork`. " +
+    "Give each child its goal, bounded scope and ownership, permissions, completion criteria and return format. " +
+    subagentContextRule + " " +
+    "Before assigning work, compare its required actions with the agent's declared tools and stated limits; split off work that does not fit or choose a suitable agent, and preserve every permission and scope restriction. " +
+    "Use short names, run independent work in parallel, keep nesting shallow and avoid redundant status or review requests. " +
+    "Ask the user if the answer would change the scope, correctness, permissions or cost of the work. " +
+    "If a child is blocked, ask for useful partial findings and the smallest next step.";
+
+  // Pi shows prompt snippets and guidelines only in its default system prompt,
+  // so tool descriptions still carry every rule. Pi dedupes identical guideline
+  // bullets, which lets both tools share these.
+  const subagentSharedGuidelines = [
+    "After subagent spawns or subagent_message resumes a child, end your turn or do independent work; its result arrives automatically as a steer message. Do not poll, sleep, tail logs, read session files, or call subagents_list to detect completion.",
+    "subagent and subagent_message return acknowledgements. Report results only from completion messages, and never fabricate them.",
+    subagentContextRule,
+  ];
 
   // ── subagent tool ──
   pi.registerTool({
       name: "subagent",
       label: "Subagent",
       description: subagentToolGuidance,
-      promptSnippet: subagentToolGuidance,
+      promptSnippet: "Spawn a Pi or Claude Code sub-agent; returns an acknowledgement and delivers the result later as a steer message.",
+      promptGuidelines: [
+        ...subagentSharedGuidelines,
+        "Pass effort to subagent only when the user explicitly requests an effort level; never infer it from task complexity.",
+        "Before assigning work with subagent, check the agent's declared tools and stated limits; split off work that does not fit and preserve every permission and scope restriction.",
+      ],
       parameters: SubagentParams,
 
       async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -2971,11 +2994,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       name: "subagents_list",
       label: "List Subagents",
       description:
-        "List effective subagent profiles with their source, CLI, model and tool behavior. " +
-        "Project profiles override user profiles, which override bundled profiles. " +
-        "Pass name for the winning file path, shadowed definitions, profile defaults and question tool. CLI/model changes in profile files are intentional configuration, not errors.",
-      promptSnippet:
-        "List effective subagent profiles; pass name to inspect the winning file, overrides and runtime defaults before assigning work.",
+        "List available subagent profiles. Project profiles override user profiles, which override bundled profiles. " +
+        "Pass `name` to see the winning file, shadowed definitions, CLI and model defaults, tool access and question tool. Treat each profile's CLI and model as intentional configuration.",
+      promptSnippet: "List available subagent profiles; pass a name to check an agent's tools and limits before delegating.",
       parameters: Type.Object({
         name: Type.Optional(Type.String({ minLength: 1, description: "Exact profile name for detailed effective configuration; omit for a compact list." })),
       }),
@@ -3030,22 +3051,21 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       name: "subagent_message",
       label: "Message Subagent",
       description:
-        "Send a message to a subagent by name. Names are unique within your session and persist after a subagent finishes, " +
-        "so the SAME name works whether the subagent is running or finished: if it is still running, your message steers its live session; " +
-        "if it has finished, a legacy message or `intent: task` resumes that session, while `context` and `reply` are running-child-only. " +
-        "Claude Code children resume their recorded Claude session with their original settings; one with no recorded session cannot be resumed. " +
-        "Optional intent: `task` replaces the complete assignment and saved current brief; `context` adds non-replacing information; `reply` answers a question without identity validation. Omitted intent retains legacy behavior. " +
-        "A running child normally picks up a message at its next turn boundary. With `intent: task`, `interrupt: true` (herdr-app only) first stops its current turn and fails without sending if that stop cannot be confirmed. " +
-        "`name` and `message` are both required. " +
-        "Messaging a running subagent returns a local acknowledgement, not a new result; interrupt-and-replace waits for backend confirmation before acknowledging. " +
-        "Resuming is a fire-and-forget async call: when the resumed sub-agent finishes, the harness AUTOMATICALLY delivers its result as a steer message that wakes you up. " +
-        "DO NOT poll, sleep, tail logs, or read session files to detect completion - the harness handles delivery. " +
-        "DO NOT fabricate or assume results. After calling, either end your turn or work on other independent tasks.",
+        "Send a message to a subagent by name. Names are unique in your session and stay valid after the subagent finishes. " +
+        "A running child receives the message at its next turn boundary. A finished child resumes its session when intent is omitted or `task`. " +
+        "`task` replaces the assignment and saved brief. Restate the requirements that still apply. `context` adds information to the current task. `reply` answers the child's question without checking its identity. `context` and `reply` require a running child. " +
+        "Claude Code can resume only a recorded session and reuses its original settings. " +
+        "On herdr-app, use `interrupt: true` with `intent: task` to stop a running child's current turn before sending the new task. If the backend cannot confirm the stop, the call sends nothing. " +
+        subagentContextRule + " " +
+        "Messaging a running child returns a local acknowledgement; with `interrupt`, it waits for backend confirmation first. " +
+        "A resumed child's result arrives automatically as a steer message. After calling, end your turn or do other independent work. Do not poll, sleep, tail logs or read session files to detect completion, and never fabricate or assume results. " +
+        "Report a finished child's results to the user instead of sending the child an acknowledgement.",
       promptSnippet:
-        "Message a subagent by name. Optional intent `task` replaces the full assignment, `context` adds information to a running child, and `reply` answers a running child; omitted intent retains legacy auto-steer/resume behavior. " +
-        "Add `interrupt: true` to a running child's `task` only when its current turn must stop first. " +
-        "`name` and `message` are required. Steering returns a local acknowledgement; interruption first waits for confirmation; resuming delivers its result later as a steer message. " +
-        "Report completed results to the user instead of acknowledging them through this tool. Do not poll or fabricate results.",
+        "Message a subagent by name: steer a running child or resume a finished one; intent `task` replaces, `context` adds, `reply` answers.",
+      promptGuidelines: [
+        ...subagentSharedGuidelines,
+        "Report a finished child's results to the user instead of sending the child an acknowledgement with subagent_message.",
+      ],
       parameters: Type.Object({
         name: Type.String({ description: "Exact display name of the subagent." }),
         message: Type.String({ description: "Message payload. With intent=task, this is the complete replacement assignment." }),

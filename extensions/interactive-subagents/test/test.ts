@@ -1155,8 +1155,8 @@ describe("interactive subagents smoke tests", () => {
         assert.match(result.content[0].text, /Omit model/);
       }
     }
-    assert.match(tool.description, /Never supply a model override for a Claude Code profile/);
-    assert.match(tool.promptSnippet, /model argument is Pi-only/);
+    assert.match(tool.description, /model`? is Pi-only/i);
+    assert.match(tool.description, /Claude Code profile/);
     assert.match(tool.parameters.properties.model.description, /Forbidden for Claude Code/);
   });
 
@@ -1223,8 +1223,11 @@ describe("interactive subagents smoke tests", () => {
     }
     const schema = tool.parameters.properties.effort;
     assert.deepEqual(schema.anyOf.map((variant: any) => variant.const), ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-    for (const guidance of [tool.description, tool.promptSnippet, schema.description]) {
+    const effortGuideline = tool.promptGuidelines.find((guideline: string) => /\beffort\b/.test(guideline));
+    assert.match(effortGuideline, /\bsubagent\b/, "Pi lists guidelines without naming their tool");
+    for (const guidance of [tool.description, effortGuideline, schema.description]) {
       assert.match(guidance, /only when the user explicitly requests/i);
+      assert.match(guidance, /infer .*task complexity/i);
     }
   });
 
@@ -1475,6 +1478,15 @@ describe("interactive subagents smoke tests", () => {
     assert.deepEqual([...message.parameters.required].sort(), ["message", "name"]);
     assert.ok(message.parameters.properties.intent, "intent is optional but supported");
     assert.deepEqual((message.parameters.properties.intent as any).anyOf.map((variant: any) => variant.const).sort(), ["context", "reply", "task"]);
+    // Custom system prompts omit guidelines, so each description must carry the rule too.
+    for (const tool of [spawn, message]) {
+      for (const guidance of [tool.description, ...tool.promptGuidelines.filter((line: string) => /minimum context/.test(line))]) {
+        assert.match(guidance, /minimum context the child needs/);
+        assert.match(guidance, /exact file paths/);
+        assert.match(guidance, /omit unrelated discussion, transcripts and tool output/);
+      }
+      assert.ok(tool.promptGuidelines.some((line: string) => /minimum context/.test(line)), tool.name);
+    }
     const testApi = (subagentsModule as any).__test__;
     assert.equal(testApi.finishedIntentError("context") !== null, true);
     assert.equal(testApi.finishedIntentError("reply") !== null, true);
