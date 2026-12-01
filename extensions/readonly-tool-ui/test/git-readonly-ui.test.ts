@@ -125,7 +125,6 @@ describe("git_readonly line count property", () => {
     };
   }
 
-  // Content lines never start with "[", so none can pass for the truncation notice.
   function generate(random: () => number) {
     const pick = <T>(items: readonly T[]) => items[Math.floor(random() * items.length)];
     const word = () => Array.from({ length: 1 + Math.floor(random() * 12) }, () => pick("abcxyz0189./_-")).join("");

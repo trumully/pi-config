@@ -1,10 +1,10 @@
 const EFFORT_ICONS: Record<string, string> = {
-  minimal: "\uF0E7", // lightning bolt
-  low: "\uF10C", // empty circle
-  medium: "\uF192", // circle with dot
-  high: "\uF111", // filled circle
-  xhigh: "\uF06D", // flame
-  max: "\uF06D", // flame
+  minimal: "\uF0E7",
+  low: "\uF10C",
+  medium: "\uF192",
+  high: "\uF111",
+  xhigh: "\uF06D",
+  max: "\uF06D",
 };
 
 function formatEffort(effort: string): string {
@@ -23,9 +23,7 @@ export interface UsageFooterSnapshot {
   outputTokens: number | null;
   mainCost: number | null;
   subagentCost: number | null;
-  /** True when a known child cost comes from Claude Code's estimate. */
   subagentCostEstimated: boolean;
-  /** False when the subtotal excludes children whose cost is unavailable. */
   subagentCostComplete?: boolean;
   showSubagentCost: boolean;
   proactiveCompactionEnabled: boolean;
@@ -222,7 +220,6 @@ export function formatUsageFooterLines(
 
   if (base) append(base, contextColor);
   if (visibleStatus) append(visibleStatus, actionableStatus?.color ?? "dim");
-  // Actionable state outranks cost; cost outranks idle automation hints and counts.
   append(cost);
   if (!visibleStatus) append(autoText);
   append(compactionCount);

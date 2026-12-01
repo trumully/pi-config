@@ -16,7 +16,6 @@ function withTempDir(run: (dir: string) => void): void {
   try { run(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-/** Run with exactly these values (undefined deletes), then restore the previous ones. */
 function withEnv(values: Record<string, string | undefined>, run: () => void): void {
   const saved = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
   const apply = (next: Record<string, string | undefined>) => {
@@ -29,12 +28,10 @@ function withEnv(values: Record<string, string | undefined>, run: () => void): v
   try { run(); } finally { apply(saved); }
 }
 
-/** Unpinned: resolution follows PI_CODING_AGENT_DIR. */
 function withAgentDir(value: string | undefined, run: () => void): void {
   withEnv({ PI_CODING_AGENT_DIR: value, PI_SUBAGENT_CONFIG_FILE: undefined }, run);
 }
 
-/** Run from `dir` so relative paths really are relative to it. */
 function withCwd(dir: string, run: () => void): void {
   const saved = process.cwd();
   process.chdir(dir);

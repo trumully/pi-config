@@ -49,10 +49,8 @@ function gitState(cwd: string): { info: GitFooterInfo; cacheable: boolean } {
   const symbolicRef = runGit(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   let branch: string;
   if (symbolicRef.status === 0 && symbolicRef.stdout) {
-    // symbolic-ref succeeds for attached and unborn branches.
     branch = symbolicRef.stdout;
   } else if (symbolicRef.status === 1) {
-    // Only symbolic-ref's documented status 1 means HEAD is not a symbolic ref.
     const commit = runGit(cwd, ["rev-parse", "--short", "HEAD"]);
     if (commit.status !== 0 || !commit.stdout) {
       return { info: { branch: null, rebasing: null }, cacheable: false };

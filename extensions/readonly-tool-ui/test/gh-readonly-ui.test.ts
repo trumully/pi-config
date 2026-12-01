@@ -129,7 +129,6 @@ describe("gh_readonly rejected arguments", () => {
   it("shows the validation message from execute as the failure reason", async () => {
     const args = { args: ["auth", "token"] };
     const error: Error = await tool.execute("call-1", args, undefined).then(() => assert.fail("execute accepted auth token"), (e: Error) => e);
-    // Pi turns a thrown error into this result.
     const result = { content: text(error.message), details: {} };
     const [line] = render(tool, { args, result, isError: true }, 200);
     assert.equal(line, `gh_readonly ✗ auth token — ${error.message}`);
@@ -187,7 +186,6 @@ describe("gh_readonly terminal safety", () => {
     const expanded = render(tool, { args, result, durationMs: 1200, expanded: true }, 100, theme);
     assert.deepEqual(collapsed, ["gh_readonly ✓ search issues bug · 2 lines · 1.2s"]);
     assert.deepEqual(expanded, ["gh_readonly gh search issues bug", "✓ 2 lines · 1.2s", "oklink red", "next  tabhidden"]);
-    // Ignore the escapes the recording theme itself wraps around styled text.
     const own = /\x1b\[(?:38;5;3|39|1|22)m/g;
     for (const call of theme.calls) {
       assert.doesNotMatch(call.text.replace(own, ""), /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/, JSON.stringify(call.text));

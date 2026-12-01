@@ -5,11 +5,6 @@ import { getSessionId, summarizeSessionStats, type SessionEntry, type SessionSta
 
 const recordPath = (sessionFile: string) => `${sessionFile}.recorded-usage.jsonl`;
 
-/**
- * Retain original usage entries, not a reconstructed price or guessed zero.
- * `entries` must be the snapshot of `sessionFile` the caller summarized, so the
- * record never covers usage the displayed totals did not.
- */
 export function persistRecordedUsage(
   sessionFile: string,
   sessionEntries: readonly SessionEntry[],
@@ -20,8 +15,6 @@ export function persistRecordedUsage(
     const entries = sessionEntries as readonly any[];
     const header = entries[0];
     if (header?.type !== "session" || typeof header.id !== "string") return;
-    // Legacy forks need their parent to identify copied usage. Fail closed
-    // rather than recording the parent's bill as the child's.
     if (typeof header.parentSession === "string" && !Array.isArray(header.inheritedEntryIds) &&
         !existsSync(header.parentSession)) return;
     const usageEntries = entries.slice(1).filter((entry) => {
@@ -48,13 +41,11 @@ export function persistRecordedUsage(
     writeFileSync(temporary, [retainedHeader, ...records].map((entry) => JSON.stringify(entry)).join("\n") + "\n", "utf8");
     renameSync(temporary, destination);
   } catch {
-    // A partial live append or failed write leaves the previous record intact.
   } finally {
     if (temporary) try { unlinkSync(temporary); } catch {}
   }
 }
 
-/** A retained record proves only the usage captured so far, never final completeness. */
 export function readRecordedUsage(sessionFile: string): SessionStats | null {
   const path = recordPath(sessionFile);
   try {

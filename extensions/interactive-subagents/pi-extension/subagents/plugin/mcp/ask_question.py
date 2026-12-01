@@ -3,8 +3,6 @@
 # dependencies = []
 # ///
 
-"""Minimal stdio MCP server that sends a question to the Pi parent."""
-
 import json
 import os
 import sys
@@ -58,8 +56,6 @@ def write_question(question: str) -> str:
 
     question_id = str(uuid.uuid4())
     try:
-        # Create the pending marker first so the Stop hook cannot close the
-        # worker between the question and its atomic sidecar rename.
         fd = os.open(pending_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as pending:
             pending.write(question_id + "\n")

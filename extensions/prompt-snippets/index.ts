@@ -1,19 +1,3 @@
-/**
- * Prompt Snippets - mix-and-match single-purpose prompt rules.
- *
- * Each snippet is a markdown file with frontmatter (name, description,
- * placement, order) stored in the `snippets/` directory next to this file.
- *
- * - Press alt+s or run /snippets to open the toggle menu (space: toggle,
- *   tab: preview, enter: apply, esc: cancel). The menu is a bordered,
- *   scrollable view.
- * - Active snippets appear as a widget above the editor, with prepend and
- *   append groups visually distinguished.
- * - When a message is sent, active snippet bodies are prepended/appended to
- *   the message text in order (prepend group sorted by `order` first, then
- *   the typed text, then the append group sorted by `order`).
- * - Toggles reset to all-off after each send and at session start.
- */
 
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -22,7 +6,6 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Key, matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 interface Snippet {
-	/** Filename, e.g. "concise.md" */
 	id: string;
 	name: string;
 	description: string;
@@ -59,7 +42,6 @@ function parseSnippet(filename: string, raw: string): Snippet | null {
 	};
 }
 
-/** Load all snippets, sorted: prepend group first, append group last, each by (order, name). */
 function loadSnippets(): Snippet[] {
 	if (!existsSync(snippetsDir)) return [];
 	const snippets: Snippet[] = [];
@@ -68,9 +50,7 @@ function loadSnippets(): Snippet[] {
 		try {
 			const snippet = parseSnippet(file, readFileSync(join(snippetsDir, file), "utf8"));
 			if (snippet) snippets.push(snippet);
-		} catch {
-			// Skip unreadable files
-		}
+		} catch {}
 	}
 	const byOrder = (a: Snippet, b: Snippet) => a.order - b.order || a.name.localeCompare(b.name);
 	return [
@@ -80,9 +60,7 @@ function loadSnippets(): Snippet[] {
 }
 
 export default function (pi: ExtensionAPI) {
-	// Snippets last seen on disk (sorted). Refreshed whenever the menu opens or a message is sent.
 	let snippets: Snippet[] = [];
-	// Ids of currently toggled snippets. Resets to empty after each send and at session start.
 	let enabled = new Set<string>();
 
 	function updateWidget(ctx: ExtensionContext) {
@@ -114,7 +92,6 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		snippets = loadSnippets();
-		// Drop toggles for snippets that no longer exist on disk.
 		enabled = new Set([...enabled].filter((id) => snippets.some((s) => s.id === id)));
 
 		if (snippets.length === 0) {
@@ -123,7 +100,6 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 
-		// Working copy; only committed to `enabled` on confirm.
 		const working = new Set(enabled);
 
 		const confirmed = await ctx.ui.custom<boolean>((tui, theme, _keybindings, done) => {
@@ -143,7 +119,6 @@ export default function (pi: ExtensionAPI) {
 				return truncateToWidth(`${pointer}${checkbox} ${theme.bold(snippet.name)}${desc}`, width);
 			};
 
-			/** List rows with the item index each row corresponds to (null for headers/blanks). */
 			const buildListRows = (width: number): { text: string; itemIndex: number | null }[] => {
 				const rows: { text: string; itemIndex: number | null }[] = [];
 				rows.push({ text: theme.fg("dim", "↑ PREPEND - added before your message"), itemIndex: null });
@@ -167,12 +142,6 @@ export default function (pi: ExtensionAPI) {
 				return rows;
 			};
 
-			/**
-			 * Slice `lines` to a scrollable viewport of at most `maxView` lines,
-			 * reserving indicator slots when clipped. Returns the visible lines
-			 * plus the clamped scroll position. When `focusRow` is given, scrolls
-			 * so it stays visible.
-			 */
 			const viewport = (
 				lines: string[],
 				scroll: number,
@@ -205,7 +174,6 @@ export default function (pi: ExtensionAPI) {
 
 			return {
 				render(width: number): string[] {
-					// Reserve lines for: top border, title, blank, blank, hints, bottom border.
 					const maxView = Math.max(5, tui.terminal.rows - 10);
 
 					let content: string[];
@@ -292,14 +260,14 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("input", async (event, ctx) => {
-		if (enabled.size === 0) return; // continue unchanged
+		if (enabled.size === 0) return;
 
 		snippets = loadSnippets();
 		const active = snippets.filter((s) => enabled.has(s.id));
 		enabled = new Set();
 		updateWidget(ctx);
 
-		if (active.length === 0) return; // all toggled snippets vanished from disk
+		if (active.length === 0) return;
 
 		const prependBodies = active.filter((s) => s.placement === "prepend").map((s) => s.body);
 		const appendBodies = active.filter((s) => s.placement === "append").map((s) => s.body);

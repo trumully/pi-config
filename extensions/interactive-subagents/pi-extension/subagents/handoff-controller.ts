@@ -197,8 +197,6 @@ export function createHandoffController(deps: HandoffControllerDeps): HandoffCon
       sendResume(pending, token, continuation.text);
       return;
     }
-    // A user/parent message accepted while compaction ran is itself the
-    // continuation. The input transition added the checkpoint to that message.
     if (continuation.kind === "input-owned" || !ctx.isIdle() || ctx.hasPendingMessages()) return;
     sendResume(pending, token);
   }
@@ -258,8 +256,6 @@ export function createHandoffController(deps: HandoffControllerDeps): HandoffCon
     ) {
       save({ ...record, phase: "resumed" }, ctx);
     } else if (record.phase === "resumed") {
-      // A crash after the phase write but before the resume prompt reached the
-      // transcript is safe to recover from the next explicit input.
       save({ ...record, phase: "resume-pending" }, ctx);
     }
   }
@@ -282,8 +278,6 @@ export function createHandoffController(deps: HandoffControllerDeps): HandoffCon
 
   function handoffInput(text: string, ctx: HandoffContext): InputResult {
     if (handoff.kind === "unreadable") {
-      // The sidecar cannot be trusted, so never silently exit with a potentially
-      // incomplete task. A new explicit instruction is the recovery boundary.
       handoff = { kind: "none" };
       thresholdLatched = true;
       notify(ctx, "Continuing without the unreadable checkpoint; native automatic compaction remains enabled.", "warning");
@@ -346,9 +340,6 @@ export function createHandoffController(deps: HandoffControllerDeps): HandoffCon
       thresholdLatched = next.latched;
       if (!next.request) return;
 
-      // turn_end fires after the assistant's complete tool batch. Steering here
-      // asks for a checkpoint before the next model request without interrupting
-      // an in-flight tool or changing Pi's native automatic compaction path.
       request = { kind: "queued" };
       deps.sendUserMessage(
         `${CHECKPOINT_REQUEST_MARKER} Context usage reached ${deps.config.thresholdPercent}%. ` +
@@ -403,8 +394,6 @@ export function createHandoffController(deps: HandoffControllerDeps): HandoffCon
         requestEntryCount: ctx.sessionManager.getBranch().length,
         checkpoint,
       };
-      // Save synchronously before asking Pi to end the run. If persistence
-      // fails, fail the tool call instead of risking an untracked handoff.
       writeHandoffState(deps.sessionFile, record);
       handoff = { kind: "cycle", record, origin: "live", continuation: { kind: "unowned" } };
       thresholdLatched = true;
@@ -414,10 +403,6 @@ export function createHandoffController(deps: HandoffControllerDeps): HandoffCon
   };
 
   function startCompaction(record: ProactiveHandoffState, ctx: HandoffContext): void {
-    // The installed Pi runtime emits agent_settled only after native retry,
-    // compaction, and queued continuation have completed. Its context is idle;
-    // the caller verified that before invoking the manual compact API (which
-    // aborts active work if called at the wrong time).
     const branch = ctx.sessionManager.getBranch();
     if (branchHasCompactionAfter(branch, record.requestEntryCount)) {
       if (save({ ...record, phase: "compacted" }, ctx)) dispatchResume(ctx);
@@ -456,10 +441,6 @@ export function createHandoffController(deps: HandoffControllerDeps): HandoffCon
   }
 
   function decideExit(aborted: boolean, ctx: HandoffContext): SettleDecision {
-    // Never shut down while work is in flight: a pending question, a proactive
-    // checkpoint handoff, a queued threshold request, or children whose results
-    // are still outstanding all keep this same process alive. The parent watcher
-    // reports completion only when the Pi process actually exits.
     const stay = (reason: StayOpenReason): SettleDecision => ({ kind: "stay-open", reason });
     if (!deps.autoExit) return stay("auto-exit-disabled");
     if (aborted || !deps.lastRunAllowsExit(finalRunMessages)) return stay("aborted");

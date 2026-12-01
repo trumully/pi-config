@@ -1,7 +1,3 @@
-/**
- * A deliberately narrow, shell-free GitHub CLI tool for repository scouting.
- * No user-controlled executable, shell syntax, write command, or output path is accepted.
- */
 import { spawn } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -54,7 +50,6 @@ function safeValue(flag: string, value: string): boolean {
   return true;
 }
 
-/** Validate and return the exact argv that may be passed to `gh`. */
 export function validateReadonlyGhArgs(input: unknown): string[] {
   if (!Array.isArray(input) || input.length < 1 || input.length > 40 || !input.every((v) => typeof v === "string")) {
     return reject("args must be an array of 1 to 40 strings");
@@ -128,7 +123,6 @@ function redact(text: string): string {
 }
 
 function formatOutput(text: string): { text: string; truncated: boolean } {
-  // Redact before clipping so a token spanning the output boundary is not exposed.
   const lines = redact(text).split(/\r?\n/);
   let result = lines.slice(0, MAX_RESULT_LINES).join("\n");
   let truncated = lines.length > MAX_RESULT_LINES;
@@ -189,7 +183,7 @@ function executeGh(args: string[], signal?: AbortSignal): Promise<GhResult> {
       resolve({ ...output, status, exitCode, truncated: output.truncated || status === "output_limit", durationMs: Date.now() - started });
     };
     const kill = (killSignal: NodeJS.Signals) => {
-      try { child.kill(killSignal); } catch { /* The bounded fallback below still settles the call. */ }
+      try { child.kill(killSignal); } catch {}
     };
     const stop = (status: GhStatus, text: string) => {
       if (settled || failure) return;
@@ -198,7 +192,6 @@ function executeGh(args: string[], signal?: AbortSignal): Promise<GhResult> {
       kill("SIGTERM");
       killTimer = setTimeout(() => {
         kill("SIGKILL");
-        // A stuck child or inherited pipe must not hold the tool call open forever.
         settleTimer = setTimeout(() => {
           child.stdout.destroy();
           child.stderr.destroy();
@@ -222,7 +215,7 @@ function executeGh(args: string[], signal?: AbortSignal): Promise<GhResult> {
     child.stdout.on("data", (chunk: Buffer) => collect(chunk, stdout));
     child.stderr.on("data", (chunk: Buffer) => collect(chunk, stderr));
     child.on("error", (error: NodeJS.ErrnoException) => {
-      if (failure) return; // Retain termination timers if killing a live process failed.
+      if (failure) return;
       if (error.code === "ENOENT") finish("missing_executable", "GitHub CLI (gh) was not found on PATH. Install it outside the agent, then retry.");
       else finish("spawn_failed", `Could not run gh: ${error.message}`);
     });

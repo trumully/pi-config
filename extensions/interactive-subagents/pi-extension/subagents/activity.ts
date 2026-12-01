@@ -32,7 +32,6 @@ export interface SubagentProgress {
   activeChildren: number;
 }
 
-// A separate heartbeat keeps passive counts fresh without resetting stall detection.
 export const SUBAGENT_PROGRESS_STALE_MS = 10_000;
 
 export interface SubagentActivityState {
@@ -167,8 +166,6 @@ function validateActivity(value: unknown, expectedRunningChildId: string): Activ
   ].find((error) => error != null);
   if (validationError) return invalidActivity(validationError);
 
-  // A bad optional summary must not discard otherwise valid lifecycle state.
-  // Readers simply omit indicators until the child publishes a valid snapshot.
   if (object.progress !== undefined && !isSubagentProgress(object.progress)) {
     const { progress: _invalidProgress, ...lifecycle } = object;
     return { ok: true, activity: lifecycle as unknown as SubagentActivityState };
@@ -209,10 +206,6 @@ export function readSubagentActivityFile(
   return validateActivity(parsed, expectedRunningChildId);
 }
 
-// Windows will not replace a file that another process has open (EPERM/EACCES/EBUSY).
-// The parent polls the activity file every second, and scanners open new files too.
-// Bursts of child events can land inside one such window and would otherwise exhaust
-// MAX_WRITE_FAILURES at once, disabling the recorder before it writes "done".
 const LOCKED_FILE_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
 const RENAME_RETRY_DELAYS_MS = [1, 2, 4, 8, 16, 32, 64, 128];
 
@@ -242,7 +235,6 @@ export function writeSubagentActivityFile(activityFile: string, activity: Subage
     writeFileSync(tempFile, `${JSON.stringify(activity)}\n`, "utf8");
     renameReplacingLockedFile(tempFile, activityFile);
   } catch (error) {
-    // Temp cleanup is best effort; preserve the original write/rename failure.
     try { unlinkSync(tempFile); } catch {}
     throw error;
   }
@@ -392,9 +384,6 @@ export function transitionActivity(
       }
       break;
     case "ask_question":
-      // The subagent paused to ask the orchestrator a question. Park it in the
-      // "waiting" phase (do NOT disable the recorder) so the status widget shows
-      // it as waiting and recording resumes when the answer arrives.
       rest = { phase: "waiting", since: now };
       enterRest(next, rest);
       break;
@@ -471,7 +460,6 @@ export function createSubagentActivityRecorder(params: {
   const activityFile = params.activityFile?.trim() ?? "";
   const now = params.now ?? (() => Date.now());
   let machine = initialActivityMachine(runningChildId, now());
-  // Null when unconfigured, after the final write, after replacement, or after repeated write failures.
   let recording: { timer?: ReturnType<typeof setTimeout>; failures: number; lastFlushAt: number } | null =
     runningChildId && activityFile ? { failures: 0, lastFlushAt: 0 } : null;
 
@@ -530,8 +518,6 @@ export function createSubagentActivityRecorder(params: {
       const progress = { updatedAt: now(), activeChildren };
       if (!isSubagentProgress(progress)) return;
       machine = { ...machine, snapshot: { ...machine.snapshot, progress } };
-      // Do not advance activity.updatedAt, sequence, latestEvent, or phase:
-      // a healthy reporter does not mean the agent itself is making progress.
       write();
     },
     sessionStart: () => dispatch({ event: "session_start" }),

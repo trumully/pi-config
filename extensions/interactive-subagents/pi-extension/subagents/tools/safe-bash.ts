@@ -1,10 +1,3 @@
-/**
- * Safe bash extension for subagents with shell access.
- * Wraps the built-in bash tool with dangerous command blocking.
- *
- * Loaded into a child pi process via `--extension` when an agent's `tools`
- * frontmatter lists `safe_bash`. See CUSTOM_TOOL_EXTENSIONS in ../index.ts.
- */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createBashTool, getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";

@@ -1,9 +1,3 @@
-/**
- * Deterministic stand-in for Pi's CLI, loaded by herdr-core-launcher.mjs in a
- * real hc terminal. It calls no model and reads no credentials: it records the
- * task, waits for one steering line on its terminal, answers with both, marks
- * its activity done through the production recorder, and exits.
- */
 import { appendFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { createSubagentActivityRecorder } from "../../pi-extension/subagents/activity.ts";
@@ -46,5 +40,4 @@ process.stdin.on("data", (chunk) => {
   recorder.agentEndDone();
   process.exit(0);
 });
-// OSC 7501 lets hc report this terminal as idle, the state `hc wait` observes.
 process.stdout.write("\x1b]7501;state=idle:app=pi-test\x07");

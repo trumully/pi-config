@@ -1,4 +1,3 @@
-/** herdr-app's terminal backend. The app discovers children through hc's parent link. */
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -26,7 +25,6 @@ function piCliEntryPoint(): string {
       directory = parent;
     }
   }
-  // Standalone Node tests may not be running from Pi's CLI; use ESM resolution there.
   return join(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "cli.js");
 }
 
@@ -41,19 +39,13 @@ interface CoreTerminal {
   name?: string | null;
   state: "live" | "finished";
   labels?: Record<string, string>;
-  /** Whether the program ever sent an OSC 7501 status report. */
   reported?: boolean;
   status?: { state?: string; kind?: string | null; msg?: string } | null;
 }
 
-/** Why an interrupt-and-replace did not submit the replacement, or cannot tell whether it did. */
 export type ReplaceTurnFailure =
   | "unsupported" | "not_live" | "blocked" | "exited" | "uncertain" | "send_refused" | "send_uncertain";
 
-/**
- * `stopKeyPressed` is true when the stop key may have reached the child, so
- * its current turn may have ended even though nothing new was sent.
- */
 export class ReplaceTurnError extends Error {
   code: ReplaceTurnFailure;
   stopKeyPressed: boolean;
@@ -65,17 +57,12 @@ export class ReplaceTurnError extends Error {
 }
 
 export interface ReplaceTurnResult {
-  /** Status word hc reported before anything was pressed. */
   statusBefore: string;
-  /** Present only when the child was working and the stop key was pressed. */
   interrupt?: { key: string; outcome: string; statusAfter: string };
-  /** Status word when the text went in, per hc send. */
   statusAtSend: string | null;
 }
 
-/** hc send errors raised before any text is typed. */
 const SEND_REFUSED = new Set(["not_found", "finished", "blocked", "status_mismatch", "invalid_params"]);
-/** hc interrupt errors raised before the stop key is pressed. */
 const INTERRUPT_REFUSED = new Set(["not_found", "finished", "invalid_params"]);
 
 export interface CoreCommands {
@@ -121,7 +108,6 @@ export class HerdrCoreBackend {
     try { this.cli.sync(["--version"]); return true; } catch { return false; }
   }
 
-  /** Reserve a stable terminal name before claiming the transcript or submitting a launch. */
   createSurface(name: string, options: CoreSurfaceOptions = {}): { surface: string } {
     const slug = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").slice(0, 18) || "agent";
     const surface = options.runName ?? `${slug}-${randomUUID().slice(0, 8)}`;
@@ -132,20 +118,17 @@ export class HerdrCoreBackend {
   }
 
   async startAgent(name: string, kind: "pi" | "claude", surface: string, args: string[], prompts: string[] = []): Promise<void> {
-    // Reuse Pi's running JS entry point to avoid package-root resolution through the extension loader.
     const command = kind === "pi" ? [process.execPath, piCliEntryPoint()] : ["claude"];
     await this.startProgram(surface, [...command, ...args, ...(prompts.length ? ["--", ...prompts.filter(Boolean)] : [])], name,
       kind === "pi" ? command[1] : undefined, kind === "claude" ? prompts.filter(Boolean) : undefined);
   }
 
-  /** Launch with a private descriptor so prompts and environment values never need shell quoting. */
   async startProgram(surface: string, argv: string[], identity = surface, moduleEntryPoint?: string, claudePrompts?: string[]): Promise<void> {
     const options = this.pending.get(surface);
     if (!options) throw new Error(`No reserved hc terminal ${surface}`);
     const directory = mkdtempSync(join(tmpdir(), "pi-hc-"));
     this.launchDirs.set(surface, directory);
     const descriptor = join(directory, "launch.json");
-    // Claude is a native executable. Keep unusually large tasks below Windows' command-line limit.
     if (claudePrompts?.length && claudePrompts.join("\n\n").length > 8_000) {
       const taskFile = join(directory, "task.md");
       writeFileSync(taskFile, claudePrompts.join("\n\n"), { mode: 0o600 });
@@ -159,7 +142,6 @@ export class HerdrCoreBackend {
     if (session) args.push("--label", `pi.session=${session}`);
     if (options.cwd) args.push("--cwd", options.cwd);
     args.push("--", process.execPath, runner, descriptor);
-    // Once submitted, an uncertain failure must be reconciled through hc, not treated as an unused reservation.
     this.pending.delete(surface);
     try {
       const terminal = json<CoreTerminal>(await this.cli.async(args));
@@ -174,15 +156,6 @@ export class HerdrCoreBackend {
     catch (error) { throw coreError(error); }
   }
 
-  /**
-   * Stop a working child's current turn, then submit `prompt` as a new turn.
-   * Only hc's observed status is trusted: the replacement is typed only when
-   * hc reports the stop key's outcome as `stopped` and the child as idle,
-   * or when the child was idle in the first place. Blocked,
-   * unreported, exited, or ambiguous states throw before anything is typed.
-   * Stopping a turn does not prove that processes the child started have
-   * stopped, and nothing the prior turn did is rolled back.
-   */
   async replaceTurn(target: string, prompt: string, timeoutSeconds = 10): Promise<ReplaceTurnResult> {
     let stopKeyPressed = false;
     const fail = (code: ReplaceTurnFailure, message: string): never => {
@@ -229,8 +202,6 @@ export class HerdrCoreBackend {
       return fail("uncertain", `hc reports status "${current.status.state}"; replacement requires idle so submission can be guarded with --if idle. Nothing new was sent.`);
     }
 
-    // hc cannot conditionally send for done/error. Always guard the actual send
-    // instead of relying on a status read made before its typing delay.
     const args = ["send", "--json", "--if", "idle", current.address, prompt];
     let sent: { status?: string | null };
     try {
@@ -327,7 +298,6 @@ export class HerdrCoreBackend {
     const terminal = this.getSync(surface);
     if (terminal) {
       if (!terminal.labels?.["pi.subagent"]) throw new Error(`Refusing to close unowned hc terminal ${surface}`);
-      // Use the immutable address after lookup, never a name that could be reused after exit.
       if (terminal.state === "live") json(this.cli.sync(["kill", terminal.address, "--json"]));
       json(this.cli.sync(["rm", terminal.address, "--json"]));
     }

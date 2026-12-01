@@ -1,4 +1,3 @@
-/** Opt-in live hc checks. No prompts are sent to Pi/Claude and no models are called. */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
@@ -20,11 +19,6 @@ function get(surface: string) {
   return JSON.parse(execFileSync(hc, ["get", surface, "--json"], options));
 }
 
-/**
- * Records what the extension registers and sends, standing in for Pi's
- * runtime. Delivered messages are persisted and acknowledged the way Pi's
- * transcript does it. No parent UI, model, or agent loop is involved.
- */
 function captureExtensionApi() {
   const handlers = new Map<string, Function[]>();
   const tools = new Map<string, any>();
@@ -98,7 +92,6 @@ describe("herdr-app live terminals", { skip: !core.isAvailable(), timeout: 60_00
     let extension: ReturnType<typeof captureExtensionApi> | undefined;
     let surface: string | undefined;
     try {
-      // A parent running inside another subagent would otherwise share its capacity and allowlist.
       for (const key of Object.keys(savedEnv)) delete process.env[key];
       await import("../isolated-agent-dir.ts");
       const subagents = await import("../../pi-extension/subagents/index.ts");
@@ -108,7 +101,6 @@ describe("herdr-app live terminals", { skip: !core.isAvailable(), timeout: 60_00
       mkdirSync(join(agentDir, "agents"), { recursive: true });
       const profile = `hc-e2e-${randomUUID().slice(0, 8)}`;
       writeFileSync(join(agentDir, "agents", `${profile}.md`), `---\nname: ${profile}\ntools: read\nauto-exit: true\n---\nProbe.\n`);
-      // herdr-core resolves Pi's CLI from the running entry point's package.
       const fakePi = join(directory, "fake-pi");
       mkdirSync(fakePi);
       writeFileSync(join(fakePi, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", type: "module" }));
@@ -154,13 +146,11 @@ describe("herdr-app live terminals", { skip: !core.isAvailable(), timeout: 60_00
 
       const deadline = Date.now() + 30_000;
       while (extension.delivered.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 250));
-      // One more watcher poll interval would expose a duplicate delivery.
       await new Promise((r) => setTimeout(r, 2_500));
       assert.equal(extension.delivered.length, 1, JSON.stringify(extension.delivered));
       const [{ message, options: sendOptions }] = extension.delivered;
       assert.equal(message.customType, "subagent_result");
       assert.deepEqual(sendOptions, { triggerTurn: true, deliverAs: "steer" });
-      // hc wraps sent text in an <hc from="..."> envelope.
       assert.match(message.content, new RegExp(`HC_E2E_RESULT task=${taskMarker} steer=.*HC_E2E_STEER.* name=${name}$`));
       assert.equal(message.details.exitCode, 0);
       assert.equal(message.details.terminationConfirmed, true);

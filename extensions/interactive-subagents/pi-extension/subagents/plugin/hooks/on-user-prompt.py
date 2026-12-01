@@ -3,8 +3,6 @@
 # dependencies = []
 # ///
 
-"""Clear the pending question marker when the parent replies."""
-
 import os
 import sys
 from pathlib import Path

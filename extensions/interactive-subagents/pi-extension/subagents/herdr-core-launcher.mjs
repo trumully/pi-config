@@ -1,4 +1,3 @@
-/** Apply a per-child environment without a shell or hc --env support. */
 import { spawn } from "node:child_process";
 import { readFileSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
@@ -12,7 +11,6 @@ Object.assign(process.env, env);
 rmSync(descriptor);
 
 if (moduleEntryPoint) {
-  // Pi runs in this process with its terminal intact. Long prompts never enter a Windows command line.
   process.argv = argv;
   await import(pathToFileURL(moduleEntryPoint).href);
 } else {

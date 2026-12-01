@@ -21,7 +21,6 @@ const row = (overrides: Record<string, unknown> = {}): any => ({
   usage: knownUsage, ...overrides,
 });
 
-/** Render, check every row fits, and return plain text. */
 function plain(rows: any[], width: number, icons: any = "unicode", theme = ansiTheme()) {
   const lines = renderCompactWidgetRows(rows, width, theme, icons, 0);
   for (const line of lines) assert.ok(visibleWidth(line) <= width, `${visibleWidth(line)} > ${width}: ${JSON.stringify(line)}`);
@@ -76,7 +75,6 @@ describe("profile badge", () => {
 
 describe("in-progress spinner", () => {
   const nerdSlice = (n: number) => String.fromCodePoint(0xF0A9E + n);
-  // Three consecutive frames per icon set, at that set's frame interval.
   const spinners = {
     unicode: { times: [0, 120, 240], frames: ["⠋", "⠙", "⠹"] },
     ascii: { times: [0, 150, 300], frames: ["|", "/", "-"] },
@@ -150,7 +148,6 @@ describe("activity in place of the active label", () => {
 });
 
 describe("truncation marker", () => {
-  // Generated rows below check that cuts use "..." and never "…".
   it("keeps an ellipsis the agent wrote", () => {
     assert.equal(plain([row({ activity: "thinking…" })], 80)[0].match(/· (\S+)/)?.[1], "thinking…");
   });
@@ -216,18 +213,11 @@ describe("nested agent rows", () => {
   });
 });
 
-/*
- * Generated rows. Every case is built from its own seed, so a failure names
- * one case that replays alone:
- *   WIDGET_SEED=<seed> WIDGET_CASE=<index> node --test <this file>
- * WIDGET_CASES sets how many cases run.
- */
 describe("generated rows", () => {
   const SEED = Number(process.env.WIDGET_SEED ?? 0x5eed) >>> 0;
   const CASES = Number(process.env.WIDGET_CASES ?? 600);
   const ONLY = process.env.WIDGET_CASE === undefined ? undefined : Number(process.env.WIDGET_CASE);
 
-  /** mulberry32: small, and identical on every platform. */
   function random(seed: number) {
     let a = seed >>> 0;
     return () => {
@@ -239,17 +229,12 @@ describe("generated rows", () => {
     };
   }
 
-  // No ".", "…", "[", "]" or "$" in generated text, so those in the output
-  // come from the widget: its cut marker, state label and cost.
   const PLAIN = [..."abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_/: "];
   const WIDE = ["日", "本", "語", "名", "前", "表", "🤖", "👩\u200D💻", "é"];
-  // "\x1b[0m" is left out: the widget's own width guard emits it, so finding
-  // it in output says nothing about input leaking through.
   const CONTROLS = [
     "\x1b[31m", "\x1b[1;4m", "\x1b[m", "\x1b[2J", "\x1b[?25l", "\x1b]0;pwned\x07",
     "\x1b]8;;https://example.invalid\x1b\\", "\x1bPq\x1b\\", "\x9b31m", "\x1b", "\x07", "\x00", "\x7f", "\n", "\r\n", "\t",
   ];
-  // Format controls go only into the tree prefix and the icon, which drop them.
   const BIDI = ["\u202E", "\u2066", "\u200F"];
   const ICONS = [
     "⚙", "@", "🤖", "👩\u200D💻", "\u{F06A9}", "ab", "⚙⚙", " ", "", "́",
@@ -310,7 +295,6 @@ describe("generated rows", () => {
     return { rows, width, icons: pick(ICON_SETS), now: int(0, 2_000_000_000) };
   }
 
-  /** Run `check` on every case, prefixing any failure with how to replay it. */
   function forEachCase(check: (generated: Case) => void) {
     const indices = ONLY === undefined ? Array.from({ length: CASES }, (_, i) => i) : [ONLY];
     for (const index of indices) {
@@ -324,7 +308,6 @@ describe("generated rows", () => {
     }
   }
 
-  /** Whether any text is left once escapes, controls and whitespace go. */
   const hasVisibleText = (text: string | null) =>
     !!text && stripTerminalSequences(text).replace(/[\x00-\x1f\x7f-\x9f\s]/g, "") !== "";
 
@@ -360,8 +343,6 @@ describe("generated rows", () => {
         assert.doesNotMatch(shown, CONTROL, JSON.stringify(line));
         assert.doesNotMatch(shown, FORMAT_CONTROL, JSON.stringify(line));
       }
-      // With a styling theme, every escape must come from the theme, so the
-      // text handed to it holds none.
       const theme = ansiTheme();
       renderCompactWidgetRows(rows, width, theme, icons, now);
       for (const call of theme.calls) assert.doesNotMatch(call.text, CONTROL, `${call.method}: ${JSON.stringify(call.text)}`);
@@ -397,7 +378,6 @@ describe("generated rows", () => {
         if (width < label.length) {
           assert.ok(line.startsWith("[") && visibleWidth(line) === width, `${label} at ${width}: ${JSON.stringify(line)}`);
         } else if (rows[i].kind !== "active" || !hasVisibleText(rows[i].activity)) {
-          // An active agent's activity may take its label's place.
           assert.ok(line.includes(label), `${label} missing: ${JSON.stringify(line)}`);
         }
         if (rows[i].usage?.cost == null) assert.doesNotMatch(line, /\$/, JSON.stringify(line));

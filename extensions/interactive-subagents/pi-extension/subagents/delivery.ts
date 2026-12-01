@@ -1,25 +1,8 @@
-/**
- * Durable parent mailbox for subagent completion results and child questions.
- *
- * Every notification is written to disk before it is handed to Pi, under a
- * stable ID that includes the parent session and run ID. Pi's `sendMessage`
- * returns before the message is persisted (a steer is queued while the agent
- * streams, and asynchronous failures are reported only as runtime errors), so
- * a send is never treated as an acknowledgement. An item is acknowledged only
- * when a persisted `custom_message` entry carrying its `deliveryId` is observed
- * in the parent session. Until then it stays pending and is replayed on
- * session start/reload and when the parent settles idle.
- *
- * This gives at-least-once delivery with duplicate suppression, not
- * exactly-once: the transcript append and the mailbox removal are separate
- * writes, so recovery relies on the stable ID check rather than atomicity.
- */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface DeliveryItem {
-  /** Stable identity: `<parentSessionId>:<runId>:<kind>[:<suffix>]`. */
   id: string;
   customType: string;
   content: string;
@@ -27,9 +10,7 @@ export interface DeliveryItem {
   createdAt: number;
 }
 
-/** Replaceable persistence seam. `put` must be durable and idempotent. */
 export interface DeliveryStore {
-  /** Returns false when an item with this ID is already stored. Throws on write failure. */
   put(item: DeliveryItem): boolean;
   list(): DeliveryItem[];
   remove(id: string): void;
@@ -41,7 +22,6 @@ function fileNameFor(id: string): string {
   return `${createHash("sha256").update(id).digest("hex").slice(0, 32)}.json`;
 }
 
-/** One JSON file per item, written atomically with a temp file and rename. */
 export function createFileDeliveryStore(dir: string): DeliveryStore {
   return {
     put(item) {
@@ -72,7 +52,6 @@ export function createFileDeliveryStore(dir: string): DeliveryStore {
             createdAt: typeof data.createdAt === "number" ? data.createdAt : 0,
           });
         } catch (error: any) {
-          // Set unreadable items aside once instead of warning on every replay.
           try { renameSync(path, `${path}.corrupt`); } catch {}
           warnOnce(`corrupt:${path}`, `Set aside unreadable mailbox item ${path}: ${error?.message ?? String(error)}`);
         }
@@ -94,30 +73,19 @@ export function deliveryId(parentSessionId: string, runId: string, kind: string,
 export interface MailboxBinding {
   parentSessionId: string;
   store: DeliveryStore;
-  /** Hand a message to Pi. Not an acknowledgement. */
   send(item: DeliveryItem): void;
-  /** Persisted session entries of the parent (all branches). */
   getEntries(): readonly any[];
   isIdle(): boolean;
 }
 
-/** In a single runtime, re-send an unacknowledged item only after this long idle. */
 const RETRY_AFTER_MS = 30_000;
 
-/**
- * What this runtime remembers about one item. No entry means PENDING: the item
- * may have a mailbox file but has not been handed to Pi in this runtime.
- * IN_FLIGHT means handed to Pi and not yet seen in the transcript. ACKNOWLEDGED
- * means a persisted entry was seen, so the item is never sent again here, even
- * if removing its file failed.
- */
 type ItemState = { phase: "in-flight"; sentAt: number } | { phase: "acknowledged" };
 
 let binding: MailboxBinding | null = null;
 const itemStates = new Map<string, ItemState>();
 const warned = new Set<string>();
 
-/** IN_FLIGHT -> PENDING. Never reopens an acknowledged item. */
 function returnToPending(id: string): void {
   if (itemStates.get(id)?.phase === "in-flight") itemStates.delete(id);
 }
@@ -129,7 +97,6 @@ function cancelRetry(): void {
   retryTimer = undefined;
 }
 
-/** Retry asynchronous Pi failures even if no later parent turn settles. */
 function scheduleRetry(): void {
   if (!binding || retryTimer !== undefined) return;
   retryTimer = setTimeout(() => {
@@ -176,13 +143,11 @@ function acknowledge(target: MailboxBinding, id: string): void {
   try {
     target.store.remove(id);
   } catch (error: any) {
-    // Still suppressed: the persisted entry is checked before any resend.
     warnOnce(`remove:${id}`, `Could not remove acknowledged mailbox item ${id}: ${error?.message ?? String(error)}`);
   }
   itemStates.set(id, { phase: "acknowledged" });
 }
 
-/** Send only PENDING items; IN_FLIGHT and ACKNOWLEDGED items are left alone. */
 function dispatch(target: MailboxBinding, item: DeliveryItem, persisted: Set<string>): void {
   if (persisted.has(item.id)) {
     acknowledge(target, item.id);
@@ -201,10 +166,6 @@ function dispatch(target: MailboxBinding, item: DeliveryItem, persisted: Set<str
 
 export type EnqueueResult = "queued" | "duplicate" | "unbound";
 
-/**
- * Durably record an item, then hand it to Pi. Throws when the item could not
- * be recorded so callers can keep their source (for example a `.ask` file).
- */
 export function enqueueDelivery(item: Omit<DeliveryItem, "createdAt">): EnqueueResult {
   const target = binding;
   if (!target) return "unbound";
@@ -230,7 +191,6 @@ function listItems(target: MailboxBinding): DeliveryItem[] | null {
   }
 }
 
-/** Acknowledge every pending item that already has a persisted transcript entry. */
 export function reconcilePersisted(): void {
   const target = binding;
   if (!target) return;
@@ -240,11 +200,6 @@ export function reconcilePersisted(): void {
   for (const item of items) if (persisted.has(item.id)) acknowledge(target, item.id);
 }
 
-/**
- * Replay pending items while the parent is idle. Items sent in this runtime
- * are retried only after RETRY_AFTER_MS without a persisted entry, so a
- * message still queued inside Pi is not sent twice.
- */
 export function replayPending(now = Date.now()): void {
   const target = binding;
   if (!target) return;
@@ -273,10 +228,6 @@ export function replayPending(now = Date.now()): void {
   }
 }
 
-/**
- * Pi emits `message_end` to extensions just before it appends the entry, so
- * check for the persisted entry on the next macrotask.
- */
 export function observeMessageEnd(message: any): void {
   if (message?.role !== "custom" || typeof message.details?.deliveryId !== "string") return;
   setTimeout(reconcilePersisted, 0);

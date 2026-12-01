@@ -14,15 +14,12 @@ export type StatusActivityPhase = "starting" | "active" | "waiting" | "done";
 export interface StatusConfig {
   enabled: boolean;
   icons: StatusIconSet;
-  /** Show a role glyph in profile badges when the icon set can draw it. */
   profileIcons: boolean;
   lineLimit: number;
 }
 
-/** Display modes from before the tree widget; accepted and ignored. */
 const LEGACY_STATUS_MODES = ["compact", "minimal", "full"];
 
-/** unicode: portable symbols; nerd: Nerd Font private-use glyphs; ascii: plain ASCII. */
 export type StatusIconSet = "unicode" | "nerd" | "ascii";
 
 export type StatusObservation =
@@ -129,8 +126,6 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
   const status = requireObject(config.status, source, "status");
   rejectUnsupportedKeys(status, ["enabled", "mode", "icons", "profileIcons"], source, "status");
   const enabled = requireBoolean(status.enabled, source, "status.enabled");
-  // Every mode now draws the same tree. Old values stay valid so existing
-  // configs keep loading; anything else is still a typo worth reporting.
   if (status.mode !== undefined && !LEGACY_STATUS_MODES.includes(status.mode as string)) {
     invalidStatusConfig(
       source,
@@ -153,10 +148,6 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
   };
 }
 
-/**
- * Load status from the shared subagent config. Explicit paths read only those
- * two files, never the user's agent-directory config.
- */
 export function loadStatusConfig(configPath?: string, examplePath?: string): StatusConfig {
   const candidates = configPath === undefined && examplePath === undefined
     ? subagentConfigCandidates()
@@ -206,7 +197,6 @@ export function createStatusState(params: {
 type PresentObservation = Extract<StatusObservation, { snapshot: "present" }>;
 type ProblemObservation = Exclude<StatusObservation, { snapshot: "present" }>;
 
-/** Older than the last accepted snapshot, or not newer than a local override. */
 function isOutOfOrder(state: SubagentStatusState, updatedAt: number, sequence: number): boolean {
   const lastAt = state.lastActivityAtMs;
   const lastSequence = state.lastActivitySequence;
@@ -428,7 +418,6 @@ export function advanceStatusState(
   };
 }
 
-/** A stalled transition always carries a stalled snapshot; a recovered one, active or waiting. */
 export function formatTransitionLine(
   name: string,
   snapshot: StatusSnapshot,

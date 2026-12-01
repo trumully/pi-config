@@ -3,8 +3,6 @@
 # dependencies = []
 # ///
 
-"""Publish Claude Code's cumulative status-line cost for the Pi footer."""
-
 import json
 import math
 import os
@@ -65,7 +63,6 @@ def main() -> None:
         os.replace(temporary, destination)
         temporary = None
     except Exception:
-        # Status-line commands must not interfere with the interactive child.
         pass
     finally:
         if temporary is not None:

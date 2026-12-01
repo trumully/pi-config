@@ -114,7 +114,6 @@ export default function usageFooter(pi: ExtensionAPI) {
     const supportsSubagents = pi.getAllTools().some((tool) => tool.name === "subagent");
     const context = ctx.getContextUsage();
     const childSessionFile = getCurrentPiChildSessionFile(ctx);
-    // The proactive handoff implementation is active only in Pi child sessions.
     const proactiveEnabled = childSessionFile !== null && proactiveConfig?.enabled === true;
     const gitInfo = getGitFooterInfo(ctx.cwd);
 
@@ -150,7 +149,6 @@ export default function usageFooter(pi: ExtensionAPI) {
   function startPolling(ctx: ExtensionContext): void {
     if (!ctx.hasUI || ctx.mode !== "tui") return;
     latestCtx = ctx;
-    // Remove a timer widget left behind by a previous extension instance.
     ctx.ui.setWidget(TIMER_WIDGET_KEY, undefined, { placement: "aboveEditor" });
     ctx.ui.setFooter((tui, theme, footerData) => {
       const rerender = () => tui.requestRender();
