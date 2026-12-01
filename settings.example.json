@@ -4,8 +4,12 @@
     "hideThinkingBlock": true,
     "quietStartup": true,
     "collapseChangelog": true,
-    "showCacheMissNotices": true,
-    "enableInstallTelemetry": false,
+    "notices": {
+        "cacheMisses": true,
+        "cacheWarming": true,
+        "compactionCosts": true,
+        "reasoningDrops": true
+    },
     "steeringMode": "all",
     "followUpMode": "all",
     "tuiMode": "fullscreen",

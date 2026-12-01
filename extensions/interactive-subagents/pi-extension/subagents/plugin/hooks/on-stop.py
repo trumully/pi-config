@@ -3,8 +3,6 @@
 # dependencies = []
 # ///
 
-"""Persist Claude's final response for the Pi subagent watcher."""
-
 import json
 import os
 import sys
@@ -45,18 +43,12 @@ def main() -> None:
         if Path(pending_path).exists():
             return
 
-        # Auto-exit agents complete after any assistant turn, including turns
-        # after parent steering. Interactive agents only signal an autonomous
-        # first turn.
         if os.environ.get("PI_CLAUDE_AUTO_EXIT") == "1" or user_message_count == 1:
             result = payload.get("last_assistant_message")
             if not isinstance(result, str):
                 result = ""
             sentinel.write_text(result + "\n", encoding="utf-8")
     except Exception as error:
-        # Stop hooks must never block Claude Code when input or filesystem state
-        # is invalid, but report failures so the parent can diagnose a missing
-        # completion signal.
         print(f"[interactive-subagents] Stop hook failed: {error}", file=sys.stderr)
 
 

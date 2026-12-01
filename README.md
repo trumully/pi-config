@@ -47,6 +47,10 @@ Restart Pi after updating. `settings.example.json` is a reference, not a setting
 | [`pi-web-access`](https://www.npmjs.com/package/pi-web-access) | Web access for researcher profiles. |
 | [`pi-codemode-compact`](https://www.npmjs.com/package/pi-codemode-compact) | Compact display of codemode calls and results (not context compaction). |
 
+## Documentation
+
+The [docs](docs/README.md) explain how the extensions work, how subagents run, and what the tests cover.
+
 ## Workflow
 
 Use [interactive subagents](extensions/interactive-subagents/README.md) to delegate focused tasks and [prompt snippets](extensions/prompt-snippets/README.md) to add reusable instructions to your messages. Open the snippets menu with `Alt+S` or `/snippets`.

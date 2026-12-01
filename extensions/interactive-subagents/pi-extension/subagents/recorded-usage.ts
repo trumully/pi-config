@@ -1,20 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { getSessionId, summarizeSessionStats, type SessionStats } from "./session.ts";
+import { getSessionId, summarizeSessionStats, type SessionEntry, type SessionStats } from "./session.ts";
 
 const recordPath = (sessionFile: string) => `${sessionFile}.recorded-usage.jsonl`;
 
-/** Retain original usage entries, not a reconstructed price or guessed zero. */
-export function persistRecordedUsage(sessionFile: string, excludedIds: ReadonlySet<string>): void {
+export function persistRecordedUsage(
+  sessionFile: string,
+  sessionEntries: readonly SessionEntry[],
+  excludedIds: ReadonlySet<string>,
+): void {
   let temporary: string | undefined;
   try {
-    const entries = readFileSync(sessionFile, "utf8").split("\n")
-      .filter((line) => line.trim()).map((line) => JSON.parse(line));
+    const entries = sessionEntries as readonly any[];
     const header = entries[0];
     if (header?.type !== "session" || typeof header.id !== "string") return;
-    // Legacy forks need their parent to identify copied usage. Fail closed
-    // rather than recording the parent's bill as the child's.
     if (typeof header.parentSession === "string" && !Array.isArray(header.inheritedEntryIds) &&
         !existsSync(header.parentSession)) return;
     const usageEntries = entries.slice(1).filter((entry) => {
@@ -41,13 +41,11 @@ export function persistRecordedUsage(sessionFile: string, excludedIds: ReadonlyS
     writeFileSync(temporary, [retainedHeader, ...records].map((entry) => JSON.stringify(entry)).join("\n") + "\n", "utf8");
     renameSync(temporary, destination);
   } catch {
-    // A partial live append or failed write leaves the previous record intact.
   } finally {
     if (temporary) try { unlinkSync(temporary); } catch {}
   }
 }
 
-/** A retained record proves only the usage captured so far, never final completeness. */
 export function readRecordedUsage(sessionFile: string): SessionStats | null {
   const path = recordPath(sessionFile);
   try {

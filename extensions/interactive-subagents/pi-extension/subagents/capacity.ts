@@ -71,15 +71,12 @@ function slots(scope: string): Slot[] {
   });
 }
 
-/** The root writes the shared limit; nested children only inherit its scope. */
 export function capacityScope(parentArtifactDir: string, maximum: number): string {
   const inherited = process.env[CAPACITY_SCOPE_ENV];
   if (inherited) return inherited;
   const scope = join(parentArtifactDir, "subagent-capacity");
   withGuard(scope, () => {
     writeAtomic(join(scope, "limit.json"), { maxConcurrent: maximum });
-    // Existing runs count too, including legacy/unknown records. Import before
-    // admitting a new launch rather than racing asynchronous watcher recovery.
     for (const [name, entry] of Object.entries(readNameRegistry(parentArtifactDir))) {
       if (!entry.running) continue;
       restoreSlot(scope, parentArtifactDir, name, entry.runId);
@@ -119,7 +116,6 @@ function maximumFor(scope: string): number {
   return parseCapacityLimit({ limits: { maxConcurrent: value } });
 }
 
-/** Only proven-ended runs or never-submitted reservations may be reclaimed. */
 async function reclaimEnded(scope: string): Promise<void> {
   for (const slot of slots(scope)) {
     const ticket = { scope, id: slot.id };
@@ -137,12 +133,11 @@ async function reclaimEnded(scope: string): Promise<void> {
       if (!await getRunningAgentSurface(run.herdrAgentName, { surface: run.surface, sessionFile: run.sessionFile })) {
         releaseCapacity(ticket);
       }
-    } catch { /* Unknown liveness continues to consume capacity. */ }
+    } catch {}
   }
 }
 
 export async function reserveCapacity(scope: string): Promise<CapacityTicket> {
-  // Avoid Herdr calls on the normal path. Reconcile stale occupancy only when full.
   if (slots(scope).length >= maximumFor(scope)) await reclaimEnded(scope);
   return withGuard(scope, () => {
     const maximum = maximumFor(scope);
@@ -156,10 +151,7 @@ export async function reserveCapacity(scope: string): Promise<CapacityTicket> {
   });
 }
 
-/** Persist the run link before calling Herdr. From here, launch failure is uncertain. */
 export function attachCapacity(ticket: CapacityTicket, parentArtifactDir: string, name: string, runId: string): void {
-  // Guarded reads ignore concurrent removal; the parent's live reservation may
-  // not be reclaimed while its PID is alive and no launch was submitted yet.
   withGuard(ticket.scope, () => {
     if (!existsSync(pathFor(ticket))) throw new Error("Subagent launch reservation disappeared");
     writeAtomic(pathFor(ticket), { version: 1, id: ticket.id, ownerPid: process.pid, parentArtifactDir, name, runId } satisfies Slot);

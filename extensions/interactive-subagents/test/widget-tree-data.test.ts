@@ -44,7 +44,6 @@ const OPTIONS = { icons: "unicode" as const, profileIcons: true, statusEnabled: 
 
 type Phase = "starting" | "active" | "waiting" | "done";
 
-/** Synthetic sessions, registries and activity files in a temp directory. */
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "widget-tree-"));
   const usageLine = (id: string, input: number, output: number, cost: number) =>
@@ -53,7 +52,6 @@ function fixture() {
   return {
     dir,
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
-    /** Session file whose header id is `id`, followed by one usage line per tuple. */
     session(id: string, usage: Array<[number, number, number]> = []): string {
       const file = join(dir, `${id}.jsonl`);
       const lines = [JSON.stringify({ type: "session", id }), ...usage.map(([i, o, c], n) => usageLine(`${id}-${n}`, i, o, c))];
@@ -83,7 +81,6 @@ function fixture() {
   };
 }
 
-/** A current registry entry with matching run metadata. */
 function entry(params: {
   sessionFile: string; sessionId?: string; runId: string; profile?: string; startTime?: number;
   running?: boolean; cli?: "pi" | "claude"; icon?: string; transcriptOffset?: number; usageFile?: string;
@@ -127,7 +124,6 @@ describe("subagent tree collector", () => {
       f.activity(rootDir, "r-scout", "active");
       f.activity(rootDir, "r-worker", "waiting");
       const workerDir = f.registry(worker, "worker", {
-        // Same name as the root's child: names are scoped to their spawner.
         "find-docs": entry({ sessionFile: grand, sessionId: "grand", runId: "r-grand", profile: "scout", startTime: T0 + 4000 }),
       });
       f.activity(workerDir, "r-grand", "active");
@@ -146,9 +142,7 @@ describe("subagent tree collector", () => {
       assert.deepEqual(rows.map((row) => row.profile), ["scout", "cc-reviewer", "worker", "scout"]);
       assert.equal(rows[0].activity, "bash");
       assert.deepEqual(rows[0].usage, { inputTokens: 100, outputTokens: 20, cost: 0.1, costEstimated: false, costComplete: true });
-      // Claude: honest unknown tokens, estimated cost.
       assert.deepEqual(rows[1].usage, { inputTokens: null, outputTokens: null, cost: 0.42, costEstimated: true, costComplete: true });
-      // Only entries after this run's transcript offset count.
       assert.deepEqual(rows[2].usage, { inputTokens: 300, outputTokens: 40, cost: 0.3, costEstimated: false, costComplete: true });
       assert.deepEqual(rows[3].usage, { inputTokens: 50, outputTokens: 5, cost: 0.05, costEstimated: false, costComplete: true });
 
@@ -182,7 +176,7 @@ describe("subagent tree collector", () => {
         "other-run": entry({ sessionFile: f.session("other"), runId: "r-other", startTime: T0 + 4 }),
         "fresh-no-file": entry({ sessionFile: f.session("freshnofile"), runId: "r-fresh", startTime: NOW - 5000 }),
       });
-      f.activity(rootDir, "r-done", "active"); // running:false outranks a lagging activity file
+      f.activity(rootDir, "r-done", "active");
       writeFileSync(getSubagentActivityFile(rootDir, "r-broken"), "{not json");
       f.activity(rootDir, "r-other", "active", { runningChildId: "r-previous" });
       f.registry(doneParent, "done-parent", {
@@ -194,8 +188,6 @@ describe("subagent tree collector", () => {
       collector.refresh([{ id: "root", sessionFile: root }], NOW);
       const rows = collector.rowsFor("root", NOW, OPTIONS);
 
-      // Missing, unreadable or wrong-run activity is not proof of exit: the
-      // row stays, first as starting, then stalled once the window passes.
       assert.deepEqual(summary(rows), [
         "├─ lead finished",
         "│  └─ child active",
@@ -224,8 +216,6 @@ describe("subagent tree collector", () => {
   it("trusts a finished spawner's child that reported done over its stale running flag", () => {
     const f = fixture();
     try {
-      // R (live root) -> C (watcher saw it exit) -> G (C's watcher died with C,
-      // so G's registry still says running, but G's own activity says done).
       const root = f.session("root");
       const c = f.session("c");
       const g = f.session("g");
@@ -241,12 +231,10 @@ describe("subagent tree collector", () => {
       collector.refresh(roots, NOW);
       assert.deepEqual(summary(collector.rowsFor("root", NOW, OPTIONS)), [], "no live descendant, so no context rows");
 
-      // The same finished spawner with a child still working keeps both rows.
       f.activity(cDir, "r-g", "active");
       collector.refresh(roots, NOW);
       assert.deepEqual(summary(collector.rowsFor("root", NOW, OPTIONS)), ["└─ c finished", "   └─ g active"]);
 
-      // Missing, unreadable or wrong-run activity is not proof of exit either.
       for (const write of [
         () => rmSync(getSubagentActivityFile(cDir, "r-g")),
         () => writeFileSync(getSubagentActivityFile(cDir, "r-g"), "{not json"),
@@ -258,7 +246,6 @@ describe("subagent tree collector", () => {
         assert.deepEqual(summary(fresh.rowsFor("root", NOW, OPTIONS)), ["└─ c finished", "   └─ g starting"]);
       }
 
-      // A Claude child writes no activity file, so nothing proves it done.
       f.registry(c, "c", {
         cc: entry({ sessionFile: join(f.dir, "cc.jsonl"), runId: "r-cc", cli: "claude", running: true }),
       });
@@ -273,8 +260,6 @@ describe("subagent tree collector", () => {
   it("does not trust running flags below an agent kept only by its own stale flag", () => {
     const f = fixture();
     try {
-      // R (live) -> C (finished) -> G (stale running:true, no usable activity)
-      // -> H (stale running:true, its own activity says done).
       const root = f.session("root");
       const c = f.session("c");
       const g = f.session("g");
@@ -286,7 +271,6 @@ describe("subagent tree collector", () => {
       f.activity(gDir, "r-h", "done");
       const roots = [{ id: "root", sessionFile: root }];
 
-      // G's watcher cannot be confirmed, so H's done record wins.
       const gFile = getSubagentActivityFile(cDir, "r-g");
       const writeInvalid = () => { mkdirSync(dirname(gFile), { recursive: true }); writeFileSync(gFile, "{not json"); };
       for (const gActivity of [() => {}, writeInvalid]) {
@@ -296,7 +280,6 @@ describe("subagent tree collector", () => {
         assert.deepEqual(summary(collector.rowsFor("root", NOW, OPTIONS)), ["└─ c finished", "   └─ g starting"]);
       }
 
-      // An active G is running its watcher, so H's flag outranks H's activity again.
       f.activity(cDir, "r-g", "active");
       const collector = new SubagentTreeCollector();
       collector.refresh(roots, NOW);
@@ -343,8 +326,6 @@ describe("subagent tree collector", () => {
 
       const collector = new SubagentTreeCollector();
       collector.refresh([{ id: "root", sessionFile: root }], NOW);
-      // A malformed flag falls back to the run's own activity; with none, no
-      // liveness is invented from a truthy value.
       assert.deepEqual(summary(collector.rowsFor("root", NOW, OPTIONS)), ["└─ says-false-active active"]);
     } finally {
       f.cleanup();
@@ -368,7 +349,6 @@ describe("subagent tree collector", () => {
       });
       f.activity(rootDir, "r-odd", "active");
       f.activity(rootDir, "r-t", "active");
-      // A subtree below the unknown-CLI child must not be read as a Pi registry.
       const childDir = f.registry(child, "child", { hidden: entry({ sessionFile: f.session("h"), sessionId: "h", runId: "r-h" }) });
       f.activity(childDir, "r-h", "active");
 
@@ -377,11 +357,7 @@ describe("subagent tree collector", () => {
       const rows = collector.rowsFor("root", NOW, OPTIONS);
       const view = (row: WidgetRow) => ({ name: row.name, kind: row.kind, profile: row.profile, elapsed: row.elapsed, usage: row.usage });
       assert.deepEqual(rows.map(view), [
-        // Any malformed field makes this run's metadata unusable: no start
-        // time, transcript offset or routing is guessed from it.
         { name: "bad-time", kind: "starting", profile: undefined, elapsed: "", usage: null },
-        // Unknown CLI: no activity read, no Pi usage, no subtree; still shown
-        // because the spawner says it is running.
         { name: "odd", kind: "starting", profile: undefined, elapsed: "", usage: null },
       ]);
     } finally {
@@ -427,7 +403,6 @@ describe("subagent tree collector", () => {
         "back-to-a": entry({ sessionFile: a, sessionId: "a", runId: "r-back-a" }),
       });
 
-      // A chain deeper than the limit, below a second root.
       const deepRoot = f.session("deep-0");
       let parent = deepRoot;
       for (let depth = 1; depth <= MAX_TREE_DEPTH + 3; depth++) {
@@ -539,7 +514,6 @@ describe("profile icons", () => {
     assert.equal(resolveProfileIcon("worker", "✎", "unicode", true), "✎");
     assert.equal(resolveProfileIcon("worker", "✎", "ascii", true), undefined);
     assert.equal(resolveProfileIcon("worker", "W", "ascii", true), "W");
-    // Without Nerd Fonts a custom Nerd glyph cannot draw, and no default applies.
     assert.equal(resolveProfileIcon("worker", "\u{F0E8}", "unicode", true), undefined);
     assert.equal(resolveProfileIcon("custom-profile", undefined, "nerd", true), undefined);
     assert.equal(resolveProfileIcon("toString", undefined, "nerd", true), undefined);

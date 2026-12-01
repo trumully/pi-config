@@ -24,7 +24,6 @@ export interface RunMetadata {
   pendingFile?: string;
   sentinelFile?: string;
   profile?: string;
-  /** Profile icon for the status widget; display only, absent in older records. */
   icon?: string;
   task: string;
   startTime: number;
@@ -74,7 +73,6 @@ export function processIsAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error: any) {
-    // Only ESRCH proves absence. Permissions and other errors are unknown/live.
     return error?.code !== "ESRCH";
   }
 }
@@ -86,12 +84,6 @@ function writeOwner(path: string, owner: OwnerRecord): void {
   renameSync(temp, path);
 }
 
-/**
- * Acquire exclusive mutation ownership of a child transcript before launch or
- * resume. Existing ownership is never removed here: callers may retry stale
- * recovery only after proving the recorded process is dead and Herdr confirms
- * the child is absent. `canRecoverStale` must be false for incomplete launches.
- */
 export function acquireTranscriptOwnership(params: {
   sessionFile: string;
   runId: string;
@@ -120,8 +112,6 @@ export function acquireTranscriptOwnership(params: {
           (processIsAlive(current.ownerPid) && current.ownerPid !== process.pid)) {
         throw new Error(`Transcript is owned by run ${current.runId}; refusing concurrent mutation.`);
       }
-      // The caller has already confirmed Herdr absence. Never recover an
-      // incomplete launch intent: a delayed Herdr start may still appear.
       unlinkSync(path);
     } else if (existsSync(path)) {
       throw new Error(`Transcript has unreadable ownership metadata (${path}); refusing mutation.`);
@@ -167,7 +157,6 @@ export function releaseTranscriptOwnership(sessionFile: string, token: string): 
   });
 }
 
-/** Test/external reconciliation view; malformed ownership is reported as unknown. */
 export function inspectTranscriptOwnership(sessionFile: string): OwnerRecord | "unknown" | null {
   const path = ownerPath(sessionFile);
   if (!existsSync(path)) return null;

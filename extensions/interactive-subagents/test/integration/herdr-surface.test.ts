@@ -1,11 +1,3 @@
-/**
- * Integration tests for the Herdr pane surface.
- *
- * These tests exercise real pane creation, command submission, output reads,
- * focus preservation, and cleanup. They make no LLM calls.
- *
- * Run from a Herdr pane with `npm run test:surface`.
- */
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";

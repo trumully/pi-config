@@ -1,11 +1,3 @@
-/**
- * Import this first in suites that load index.ts. index.ts reads the subagent
- * config at import time, so the user's real `<agent-dir>/subagents.json`
- * (e.g. icons "nerd") would otherwise change test expectations. Pointing
- * PI_CODING_AGENT_DIR at a temp dir holding the bundled defaults pins every
- * section, and the whole-file precedence keeps a package-local config.json out.
- * A config pin inherited from a parent Pi session is dropped for the same reason.
- */
 import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

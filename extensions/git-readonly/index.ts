@@ -1,4 +1,3 @@
-/** Shell-free local Git inspection. Callers choose operations, never Git flags. */
 import { spawn } from "node:child_process";
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -54,9 +53,6 @@ function validateInput(params: Params): void {
 
 function gitEnvironment(): NodeJS.ProcessEnv {
   const env = { ...process.env };
-  // Remove environment-injected commands and repository/config redirection.
-  // Retain standard system/global config for EOL handling and ownership policy;
-  // executable helpers are disabled by the command prefix and filter discovery.
   for (const key of Object.keys(env)) if (/^GIT_/i.test(key)) delete env[key];
   return Object.assign(env, {
     GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1",
@@ -73,7 +69,6 @@ const BASE_ARGS = [
   "-c", "maintenance.auto=false", "-c", "gc.auto=0",
 ];
 
-/** Search only explicit absolute PATH directories, never the inspected checkout. */
 function resolveGitExecutable(repo: string, env: NodeJS.ProcessEnv): string | undefined {
   const canonical = (path: string) => { try { return realpathSync(path); } catch { return resolve(path); } };
   const excluded = [canonical(repo), canonical(process.cwd())];
@@ -90,12 +85,11 @@ function resolveGitExecutable(repo: string, env: NodeJS.ProcessEnv): string | un
       if (inCheckout(executable) || !statSync(executable).isFile()) continue;
       accessSync(executable, process.platform === "win32" ? constants.F_OK : constants.X_OK);
       return executable;
-    } catch { /* Try the next explicit PATH directory. */ }
+    } catch {}
   }
   return undefined;
 }
 
-/** Bounded raw capture. Internal config/ref results must never be silently clipped. */
 function runGit(executable: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, deadline: number, signal?: AbortSignal): Promise<Result> {
   if (signal?.aborted) return Promise.resolve({ text: "Git request cancelled.", status: "cancelled", exitCode: null });
   if (Date.now() >= deadline) return Promise.resolve({ text: "Git request timed out.", status: "timeout", exitCode: null });
@@ -118,7 +112,7 @@ function runGit(executable: string, args: string[], cwd: string, env: NodeJS.Pro
       resolveResult(result);
     };
     const kill = (killSignal: NodeJS.Signals) => {
-      try { child.kill(killSignal); } catch { /* The fallback still settles the call. */ }
+      try { child.kill(killSignal); } catch {}
     };
     const stop = (status: Status, text: string) => {
       if (settled || failure) return;
@@ -183,16 +177,12 @@ async function inspect(params: Params, cwd: string, signal?: AbortSignal): Promi
     throw new Error("git_readonly requires Git 2.45 or newer for local-only inspection controls");
   }
 
-  // Working-tree diff can invoke clean/process filters even with --no-textconv.
-  // Discover configured filter names without executing them, including includes,
-  // then disable their commands at the highest config precedence before reading.
   const config = await run(["config", "--null", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|smudge|process|required)$"]);
   if (config.status !== "success" && !(config.status === "command_failed" && config.exitCode === 1)) return { ...config, commits };
   if (config.status === "success") {
     const drivers = new Set<string>();
     for (const key of config.text.split("\0").filter(Boolean)) {
       const match = key.match(/^(filter\..+)\.(?:clean|smudge|process|required)$/i);
-      // `git -c` splits on the first '=' even when it belongs to a subsection.
       if (!match || /[=\0\r\n]/.test(key)) throw new Error("git_readonly: unsupported filter configuration; inspect outside this tool");
       drivers.add(match[1]);
     }
@@ -269,7 +259,6 @@ export default function (pi: ExtensionAPI) {
   });
 }
 
-/** Display text for a call, such as `diff main..HEAD stat -- src/a.ts +2 more`. Arguments may still be streaming. */
 function describeCall(params: Partial<Params> | undefined, full: boolean): string {
   if (!params || typeof params.operation !== "string") return "";
   const text = (value: unknown) => (typeof value === "string" || typeof value === "number" ? quoteArg(String(value)) : undefined);

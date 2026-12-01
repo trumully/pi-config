@@ -114,7 +114,6 @@ export function loadProactiveCompactionConfig(
   return parseProactiveCompactionConfig(config, sourcePath);
 }
 
-/** Latch once at threshold; rearm only after usage drops below threshold with hysteresis. */
 export function advanceThresholdLatch(
   latched: boolean,
   percent: number | null | undefined,
@@ -213,7 +212,6 @@ export function handoffSidecarExists(sessionFile: string): boolean {
   return existsSync(handoffSidecarPath(sessionFile));
 }
 
-/** Persist state before any asynchronous compaction or continuation is scheduled. */
 export function writeHandoffState(sessionFile: string, state: ProactiveHandoffState): void {
   const path = handoffSidecarPath(sessionFile);
   const directory = dirname(path);
@@ -226,7 +224,6 @@ export function writeHandoffState(sessionFile: string, state: ProactiveHandoffSt
     try {
       unlinkSync(tempPath);
     } catch {
-      // Best-effort cleanup; preserve the original write error.
     }
     throw error;
   }
@@ -277,7 +274,6 @@ export function branchHasAssistantAfterResumeToken(
   );
 }
 
-/** Parent watchers must not publish checkpoint text as a completed task result. */
 export function handoffBlocksResultDelivery(state: ProactiveHandoffState | null): boolean {
   return state !== null && state.phase !== "completed";
 }

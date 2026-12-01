@@ -7,6 +7,8 @@ import {
   getInheritedSessionEntryIds,
   getSessionId,
   readNameRegistry,
+  readSessionEntries,
+  summarizeSessionEntries,
   summarizeSessionStats,
   type SessionStats,
 } from "./session.ts";
@@ -19,11 +21,8 @@ export interface SubagentUsageTotals {
   cacheReadTokens: number;
   cacheWriteTokens: number;
   cost: number;
-  /** At least one child contributed a known cost. */
   costAvailable: boolean;
-  /** Every registered child currently has a known cost; live Claude snapshots count. */
   costComplete: boolean;
-  /** Known costs include Claude Code list-price estimates. */
   costEstimated: boolean;
 }
 
@@ -50,12 +49,13 @@ function readCachedStats(sessionFile: string): SessionStats | null {
     }
 
     const excludedIds = getInheritedSessionEntryIds(sessionFile);
-    const stats = summarizeSessionStats(sessionFile, { excludeEntryIds: excludedIds });
-    if (!stats) {
+    const entries = readSessionEntries(sessionFile);
+    if (!entries) {
       const retained = cached?.stats ?? readRecordedUsage(sessionFile);
       return retained ? { ...retained, costComplete: false } : null;
     }
-    if (stats.costAvailable) persistRecordedUsage(sessionFile, excludedIds);
+    const stats = summarizeSessionEntries(entries, { excludeEntryIds: excludedIds });
+    if (stats.costAvailable) persistRecordedUsage(sessionFile, entries, excludedIds);
 
     sessionStatsCache.set(key, { size: file.size, mtimeMs: file.mtimeMs, stats });
     return stats;
@@ -65,29 +65,17 @@ function readCachedStats(sessionFile: string): SessionStats | null {
   }
 }
 
-/**
- * Usage shown on one subagent's widget row, excluding its descendants.
- * Pi usage covers only the current launch or resume. Claude usage is what the
- * per-launch sidecar reports; after a resume its cost may include earlier
- * spend in the same Claude session.
- */
 export interface RunUsage {
-  /** Null when the source reports no cumulative count, as with live Claude snapshots. */
   inputTokens: number | null;
   outputTokens: number | null;
-  /** Null when no cost is known. Never treat as zero. */
   cost: number | null;
-  /** True for Claude Code list-price estimates. */
   costEstimated: boolean;
-  /** False when some usage in this run has no known cost. */
   costComplete: boolean;
 }
 
 export interface RunUsageSource {
   sessionFile: string;
-  /** Transcript entries that existed before this run started. */
   startEntryCount: number;
-  /** Claude usage sidecar. When set, the Pi transcript is not read. */
   usageFile?: string;
 }
 
@@ -105,7 +93,6 @@ function piRunUsage(sessionFile: string, startEntryCount: number): RunUsage | nu
     excludeEntryIds: getInheritedSessionEntryIds(sessionFile),
     optionalUsageMissingIsFree: true,
   });
-  // Undefined: unreadable now, usually a partly written trailing line.
   if (!stats) return undefined;
   if (!stats.usageAvailable && !stats.costAvailable) return null;
   return {
@@ -117,11 +104,6 @@ function piRunUsage(sessionFile: string, startEntryCount: number): RunUsage | nu
   };
 }
 
-/**
- * The sidecar as reported, without attempting run-local attribution. Live
- * snapshots normally carry a cost estimate but no token totals; final totals
- * arrive at completion, when the widget row usually goes away.
- */
 function claudeRunUsage(usageFile: string): RunUsage | null {
   const sidecar = readClaudeUsageSidecar(usageFile);
   if (!sidecar) return null;
@@ -135,10 +117,6 @@ function claudeRunUsage(usageFile: string): RunUsage | null {
   };
 }
 
-/**
- * Read one run's own usage for the status widget. Pass the previous snapshot
- * to skip parsing when the source file has not changed.
- */
 export function readRunUsage(source: RunUsageSource, previous?: RunUsageSnapshot): RunUsageSnapshot {
   const file = source.usageFile ?? source.sessionFile;
   const sameRun = previous?.file === file && previous.startEntryCount === source.startEntryCount;
@@ -164,7 +142,6 @@ export function readRunUsage(source: RunUsageSource, previous?: RunUsageSnapshot
   };
 }
 
-/** Capture full-session usage at completion, independently of footer polling. */
 export function captureSubagentUsage(sessionFile: string): void {
   readCachedStats(sessionFile);
 }
@@ -196,10 +173,6 @@ function countUnlinkedRunningActivityFiles(
   return count;
 }
 
-/**
- * Sum usage and live activity for every registered descendant of a session.
- * Forked transcript entries copied from the parent are excluded from usage.
- */
 export function collectSubagentUsage(rootArtifactDir: string): SubagentUsageTotals {
   const totals: SubagentUsageTotals = {
     sessionCount: 0,
@@ -236,9 +209,6 @@ export function collectSubagentUsage(rootArtifactDir: string): SubagentUsageTota
         linkedActivityFiles.add(cacheKey(activityFile));
         activityRunning = activityIsRunning(activityFile);
       }
-      // The spawner's registry is updated when its watcher observes process exit,
-      // so an explicit running flag is authoritative because activity snapshots
-      // can lag shutdown.
       if (child.running ?? activityRunning ?? false) totals.runningCount += 1;
 
       if (typeof child.usageFile === "string") {
@@ -269,7 +239,6 @@ export function collectSubagentUsage(rootArtifactDir: string): SubagentUsageTota
           totals.costAvailable ||= stats.costAvailable;
           if (!stats.costAvailable || stats.costComplete === false) totals.costComplete = false;
         } else {
-          // No readable transcript or retained usage. Never infer a free run.
           totals.costComplete = false;
         }
       }

@@ -1,7 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SubagentActivityRecorder } from "./activity.ts";
 
-/** Passive, child-local reporting of active descendants. */
 export function registerSubagentProgress(
   pi: ExtensionAPI,
   recorder: SubagentActivityRecorder,

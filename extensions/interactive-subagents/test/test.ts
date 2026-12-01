@@ -13,7 +13,8 @@ import * as subagentsModule from "../pi-extension/subagents/index.ts";
 import { buildPromptAgentArgs } from "../pi-extension/subagents/herdr.ts";
 import { herdrCore } from "../pi-extension/subagents/herdr-core.ts";
 import { bindMailbox, createFileDeliveryStore, unbindMailbox } from "../pi-extension/subagents/delivery.ts";
-import { finishRegisteredRun, readNameRegistry, readSubagentLoadout, registerName, summarizeSessionStats, writeSubagentLoadout, type SubagentLoadout } from "../pi-extension/subagents/session.ts";
+import { finishRegisteredRun, readNameRegistry, readSessionEntries, readSubagentLoadout, registerName, summarizeSessionStats, writeSubagentLoadout, type SubagentLoadout } from "../pi-extension/subagents/session.ts";
+import { persistRecordedUsage, readRecordedUsage } from "../pi-extension/subagents/recorded-usage.ts";
 import { collectSubagentUsage, readRunUsage } from "../pi-extension/subagents/usage.ts";
 import {
   readClaudeCostEstimate,
@@ -59,12 +60,6 @@ function createMockExtensionApi() {
   };
 }
 
-/**
- * Route herdr-app calls to an in-memory hc. `run` reports a live terminal and
- * starts nothing; `get`/`ls` answer from `terminals`. No model is called.
- * Inherited subagent and terminal variables are cleared for the test, so a
- * suite run inside a real subagent never reserves its parent's capacity.
- */
 function useFakeHc(terminals: Map<string, Record<string, unknown>> = new Map()) {
   const testApi = (subagentsModule as any).__test__;
   const savedEnv = Object.fromEntries(Object.entries(process.env)
@@ -92,14 +87,12 @@ function useFakeHc(terminals: Map<string, Record<string, unknown>> = new Map()) 
   };
   return {
     runs,
-    /** Runs this test registered, in insertion order. */
     started: () => [...testApi.runningSubagents.values()].filter((r: any) => !before.has(r.id)),
     restore() {
       for (const running of [...testApi.runningSubagents.values()]) {
         if (before.has(running.id)) continue;
         running.abortController?.abort();
         testApi.runningSubagents.delete(running.id);
-        // Removes the fake launch's private descriptor directory.
         try { herdrCore.close(running.surface); } catch {}
       }
       for (const key of ["pi-subagents/widget-interval", "pi-subagents/status-interval"]) {
@@ -112,7 +105,6 @@ function useFakeHc(terminals: Map<string, Record<string, unknown>> = new Map()) 
   };
 }
 
-/** A parent session context rooted in `directory`. */
 function parentContext(directory: string, sessionId = "parent-session") {
   const sessionDir = join(directory, "sessions");
   mkdirSync(sessionDir, { recursive: true });
@@ -128,12 +120,10 @@ function parentContext(directory: string, sessionId = "parent-session") {
   };
 }
 
-/** The environment a fake hc launch hands the child, read from its private descriptor. */
 function launchEnv(runArgs: string[]): Record<string, string> {
   return JSON.parse(readFileSync(runArgs.at(-1)!, "utf8")).env;
 }
 
-/** Run with these environment values (undefined deletes), then restore the previous ones. */
 async function withEnv<T>(values: Record<string, string | undefined>, run: () => T | Promise<T>): Promise<T> {
   const saved = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
   const apply = (next: Record<string, string | undefined>) => {
@@ -146,10 +136,6 @@ async function withEnv<T>(values: Record<string, string | undefined>, run: () =>
   try { return await run(); } finally { apply(saved); }
 }
 
-/**
- * A root user config with non-default values, and a target project whose
- * `.pi/agent` holds a conflicting subagents.json a child would otherwise read.
- */
 function configInheritanceFixture(directory: string) {
   const parentAgentDir = join(directory, "parent-agent");
   const project = join(directory, "project");
@@ -170,7 +156,6 @@ function configInheritanceFixture(directory: string) {
   return { parentAgentDir, project, projectAgentDir, parentConfig };
 }
 
-/** What the child's three config loaders return under the env it was launched with. */
 function childLoadedConfig(env: Record<string, string>): Promise<unknown> {
   return withEnv({ PI_CODING_AGENT_DIR: env.PI_CODING_AGENT_DIR, PI_SUBAGENT_CONFIG_FILE: env.PI_SUBAGENT_CONFIG_FILE }, () => ({
     status: loadStatusConfig(), limit: loadCapacityLimit(), compaction: loadProactiveCompactionConfig(),
@@ -183,7 +168,6 @@ const PARENT_SELECTED_CONFIG = {
   compaction: { enabled: false, thresholdPercent: 55 },
 };
 
-/** One row rendered with fixed settings, independent of the local config file. */
 function renderRunningRow(running: any): string {
   const testApi = (subagentsModule as any).__test__;
   const now = running.startTime + 5_000;
@@ -197,7 +181,6 @@ function registerSubagents() {
   return harness;
 }
 
-/** Emits real SGR sequences so width checks see styled text; records calls. */
 function ansiTheme() {
   const calls: Array<{ method: string; color?: unknown; text: string }> = [];
   const colors = new Proxy({}, { get: (_target, token) => ({ kind: "rgb", r: 250, g: 250, b: 250, token }) });
@@ -287,9 +270,6 @@ describe("compact subagent progress", () => {
   });
 
   it("still records done when another process briefly holds the activity file open", async () => {
-    // On Windows, replacing a file that another process has open fails with EPERM.
-    // The parent polls this file every second, so a burst of child events can hit
-    // one read; the recorder must not give up and lose the final "done".
     const directory = mkdtempSync(join(tmpdir(), "subagent-activity-lock-"));
     const file = join(directory, "activity.json");
     const recorder = createSubagentActivityRecorder({ runningChildId: "run-1", activityFile: file });
@@ -340,7 +320,6 @@ describe("compact subagent progress", () => {
       assert.equal(reports.at(-1), 1);
       timerCallback!();
       assert.equal(reports.length, 4);
-      // A repeated session_start replaces, rather than leaks, the old interval.
       handlers.get("session_start")![0]();
       assert.equal(cleared, 1);
       handlers.get("session_shutdown")![0]();
@@ -384,9 +363,8 @@ describe("compact subagent progress", () => {
     try {
       testApi.refreshSubagentTree([base], now);
       const lines = testApi.renderSubagentWidgetLines([base], 100, undefined, now);
-      assert.deepEqual([lines.length, lines.at(-1)], [3, ""]); // two rows and the bottom spacer
+      assert.deepEqual([lines.length, lines.at(-1)], [3, ""]);
       assert.match(lines[0], /WorkerName/);
-      // No activity file yet: the child shows as starting, not finished or hidden.
       assert.match(lines[1], /^└─ .*scout.*find-docs.*starting/);
       assert.doesNotMatch(lines.join("\n"), /↳/);
     } finally {
@@ -1008,8 +986,6 @@ describe("interactive subagents smoke tests", () => {
         runStatusLine(invalid);
         assert.equal(readClaudeUsageSidecar(usageFile)?.cost, 0.137, "bad input leaves the last valid snapshot intact");
       }
-      // A filesystem failure is swallowed by the status-line helper and never
-      // becomes a failed child command or damages the prior valid snapshot.
       runStatusLine(JSON.stringify({ session_id: "s", cost: { total_cost_usd: 0.5 } }), directory);
       assert.equal(readClaudeUsageSidecar(usageFile)?.cost, 0.137);
 
@@ -1154,8 +1130,8 @@ describe("interactive subagents smoke tests", () => {
         assert.match(result.content[0].text, /Omit model/);
       }
     }
-    assert.match(tool.description, /Never supply a model override for a Claude Code profile/);
-    assert.match(tool.promptSnippet, /model argument is Pi-only/);
+    assert.match(tool.description, /model`? is Pi-only/i);
+    assert.match(tool.description, /Claude Code profile/);
     assert.match(tool.parameters.properties.model.description, /Forbidden for Claude Code/);
   });
 
@@ -1222,8 +1198,11 @@ describe("interactive subagents smoke tests", () => {
     }
     const schema = tool.parameters.properties.effort;
     assert.deepEqual(schema.anyOf.map((variant: any) => variant.const), ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-    for (const guidance of [tool.description, tool.promptSnippet, schema.description]) {
+    const effortGuideline = tool.promptGuidelines.find((guideline: string) => /\beffort\b/.test(guideline));
+    assert.match(effortGuideline, /\bsubagent\b/, "Pi lists guidelines without naming their tool");
+    for (const guidance of [tool.description, effortGuideline, schema.description]) {
       assert.match(guidance, /only when the user explicitly requests/i);
+      assert.match(guidance, /infer .*task complexity/i);
     }
   });
 
@@ -1474,14 +1453,20 @@ describe("interactive subagents smoke tests", () => {
     assert.deepEqual([...message.parameters.required].sort(), ["message", "name"]);
     assert.ok(message.parameters.properties.intent, "intent is optional but supported");
     assert.deepEqual((message.parameters.properties.intent as any).anyOf.map((variant: any) => variant.const).sort(), ["context", "reply", "task"]);
+    for (const tool of [spawn, message]) {
+      for (const guidance of [tool.description, ...tool.promptGuidelines.filter((line: string) => /minimum context/.test(line))]) {
+        assert.match(guidance, /minimum context the child needs/);
+        assert.match(guidance, /exact file paths/);
+        assert.match(guidance, /omit unrelated discussion, transcripts and tool output/);
+      }
+      assert.ok(tool.promptGuidelines.some((line: string) => /minimum context/.test(line)), tool.name);
+    }
     const testApi = (subagentsModule as any).__test__;
     assert.equal(testApi.finishedIntentError("context") !== null, true);
     assert.equal(testApi.finishedIntentError("reply") !== null, true);
     assert.equal(testApi.finishedIntentError("task"), null);
     assert.match(testApi.formatSubagentMessage("task", "Worker", "new assignment"), /Complete replacement assignment.*full current task/);
     assert.match(testApi.formatSubagentMessage(undefined, "Worker", "follow up", "old task"), /background context only, not an instruction to repeat it/);
-    // Resume prompts are typed into a running pane, where `@path` is not expanded,
-    // so a child without `read` (gh-scout, researcher) must still get the text.
     const followUp = testApi.formatSubagentMessage(undefined, "gh-scout", "check PR 12 reviews", "old task");
     const resumePrompt = testApi.formatResumeTaskPrompt(followUp);
     assert.match(resumePrompt, /Execute the follow-up below as your current assignment/);
@@ -1514,7 +1499,7 @@ describe("interactive subagents smoke tests", () => {
       const agent = widgetAgent({ name: "extension-readmes", sessionFile });
       testApi.refreshWidgetUsage(agent);
       const lines = testApi.renderSubagentWidgetLines([agent], 120, ansiTheme());
-      assert.deepEqual([lines.length, lines.at(-1)], [2, ""]); // one row and the bottom spacer
+      assert.deepEqual([lines.length, lines.at(-1)], [2, ""]);
       assert.ok(visibleWidth(lines[0]) <= 120);
       const plain = stripTerminalSequences(lines[0]);
       assert.match(plain, /^ \S worker  extension-readmes \[waiting\] +01:36  ↑12k ↓6\.8k  \$0\.1230$/);
@@ -1714,7 +1699,6 @@ describe("per-run widget usage", () => {
       assert.deepEqual(readRunUsage({ sessionFile, startEntryCount: 1 }).usage, {
         inputTokens: 300, outputTokens: 20, cost: 0.75, costEstimated: false, costComplete: true,
       });
-      // Footer and result accounting keep their stricter default.
       assert.equal(summarizeSessionStats(sessionFile)?.costComplete, false);
       writeFileSync(sessionFile, [...realistic, assistant("a3")].join("\n"));
       assert.equal(readRunUsage({ sessionFile, startEntryCount: 1 }).usage?.costComplete, false, "assistant turn without usage");
@@ -1768,6 +1752,68 @@ describe("per-run widget usage", () => {
   });
 });
 
+describe("recorded subagent usage", () => {
+  const usageLine = (id: string, input: number, output: number, cost: number) => JSON.stringify({
+    type: "usage", id, usage: { input, output, cost: { total: cost } },
+  });
+
+  it("keeps a forked child's own footer usage, as an incomplete total, after its transcript is gone", () => {
+    const directory = mkdtempSync(join(tmpdir(), "recorded-usage-"));
+    const sessionFile = join(directory, "child.jsonl");
+    const artifactDir = join(directory, "artifacts", "parent");
+    writeFileSync(sessionFile, [
+      JSON.stringify({ type: "session", id: "child", parentSession: join(directory, "parent.jsonl"), inheritedEntryIds: ["inherited"] }),
+      usageLine("inherited", 9000, 9000, 9),
+      usageLine("own", 100, 20, 0.5),
+    ].join("\n") + "\n");
+    registerName(artifactDir, "Worker", { sessionFile, sessionId: "child", running: false });
+    try {
+      const live = collectSubagentUsage(artifactDir);
+      assert.equal(live.cost, 0.5);
+      assert.equal(live.costComplete, true);
+      rmSync(sessionFile);
+      const recovered = collectSubagentUsage(artifactDir);
+      assert.equal(recovered.inputTokens, 100);
+      assert.equal(recovered.cost, 0.5);
+      assert.equal(recovered.costComplete, false);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("records exactly the entries that were summarized, not later appends", () => {
+    const directory = mkdtempSync(join(tmpdir(), "recorded-usage-"));
+    const sessionFile = join(directory, "child.jsonl");
+    const lines = [JSON.stringify({ type: "session", id: "child" }), usageLine("a", 100, 10, 0.5)];
+    writeFileSync(sessionFile, lines.join("\n") + "\n");
+    try {
+      const entries = readSessionEntries(sessionFile);
+      assert.ok(entries);
+      writeFileSync(sessionFile, [...lines, usageLine("b", 50, 5, 0.25)].join("\n") + "\n");
+      persistRecordedUsage(sessionFile, entries, new Set());
+      assert.equal(readRecordedUsage(sessionFile)?.cost, 0.5);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("records nothing for a legacy fork whose parent transcript is missing", () => {
+    const directory = mkdtempSync(join(tmpdir(), "recorded-usage-"));
+    const sessionFile = join(directory, "child.jsonl");
+    writeFileSync(sessionFile, [
+      JSON.stringify({ type: "session", id: "child", parentSession: join(directory, "missing-parent.jsonl") }),
+      usageLine("maybe-inherited", 9000, 9000, 9),
+    ].join("\n") + "\n");
+    try {
+      persistRecordedUsage(sessionFile, readSessionEntries(sessionFile)!, new Set());
+      assert.equal(existsSync(`${sessionFile}.recorded-usage.jsonl`), false);
+      assert.equal(readRecordedUsage(sessionFile), null);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("compact widget layout", () => {
   const knownUsage = { inputTokens: 12345, outputTokens: 6789, cost: 0.123, costEstimated: false, costComplete: true };
   const row = (overrides: Record<string, unknown> = {}) => ({
@@ -1790,7 +1836,6 @@ describe("compact widget layout", () => {
 
   it("keeps the full state and a useful name ahead of a long profile badge", () => {
     const researcher = (overrides: Record<string, unknown> = {}) => row({ profile: "researcher", ...overrides });
-    // Room to spare: full badge, glyph, name and state.
     assert.match(plainRows([researcher()], 34)[0], /^ ⠋ researcher  WorkerName \[active\]/);
     for (const kind of ["active", "starting", "stalled", "waiting"]) {
       for (const width of [20, 22, 24, 26, 28]) {
@@ -1803,23 +1848,15 @@ describe("compact widget layout", () => {
     assert.match(plainRows([researcher()], 20)[0], /^⠋ Worker\.\.\. \[active\]$/);
     assert.match(plainRows([researcher()], 22)[0], /^⠋ WorkerName \[active\]/);
     assert.match(plainRows([researcher({ kind: "starting" })], 20)[0], /^⠋ Work\.\.\. \[starting\]$/);
-    // Without room for the full badge, the name comes first and the badge is shortened.
     assert.match(plainRows([researcher()], 29)[0], /^ ⠋ re\.\.\.  WorkerName \[active\]$/);
-    // Wide names keep a useful prefix.
     assert.match(plainRows([researcher({ name: "日本語の名前です" })], 20)[0], /^⠋ 日本語\.\.\. \[active\]$/);
-    // Impossible widths degrade deterministically, state first.
     assert.equal(plainRows([researcher({ kind: "starting" })], 15)[0], "W... [starting]");
     assert.equal(plainRows([researcher({ kind: "starting" })], 10)[0], "[starting]");
     assert.equal(plainRows([researcher({ kind: "starting" })], 5)[0], "[s...");
   });
 
-  it("strips terminal controls from agent text and keeps wide text within the width", () => {
+  it("strips terminal controls from agent text and turns line breaks and tabs into spaces", () => {
     const hostile = row({ profile: "日本語", name: "\x1b[31mEvil\x1b[0m\nName", activity: "\x1b]0;pwned\x07tool\tcall" });
-    for (const width of [60, 20, 12, 5]) {
-      const raw = renderCompactWidgetRows([hostile], width, ansiTheme(), "unicode", 0)[0];
-      assert.ok(visibleWidth(raw) <= width, `width ${width}: ${JSON.stringify(raw)}`);
-      assert.doesNotMatch(raw, /\x1b\]|\x1b\[31m|\x07|[\n\t]/);
-    }
     assert.match(stripTerminalSequences(renderCompactWidgetRows([hostile], 80, ansiTheme(), "unicode", 0)[0]), /^ ⠋ 日本語  Evil Name · tool call +01:36/);
   });
 
@@ -1888,7 +1925,6 @@ describe("compact widget layout", () => {
   });
 
   describe("spinner animation in the mounted widget", () => {
-    /** Mount the widget the way Pi does, with a TUI that renders it on request. */
     function mount(getAgents: () => any[]) {
       const testApi = (subagentsModule as any).__test__;
       const glyphs: string[] = [];
@@ -1903,9 +1939,7 @@ describe("compact widget layout", () => {
       component.render(100);
       return { component, glyphs };
     }
-    /** Advance the fake clock in small steps so timers set by earlier timers also fire. */
     const advance = (t: any, ms: number) => { for (let i = 0; i < ms; i += 10) t.mock.timers.tick(10); };
-    // Claude runs always render as "running", whatever the local status config says.
     const runningAgent = () => widgetAgent({}, { source: "claude" });
 
     it("redraws a running agent several times a second with changing frames, without reading usage", (t) => {
@@ -1974,14 +2008,6 @@ describe("compact widget layout", () => {
     }
   });
 
-  it("registers subagent display only under the existing subagent-status widget", () => {
-    const sourceDir = join(dirname(fileURLToPath(import.meta.url)), "../pi-extension/subagents");
-    const keys = ["index.ts", "widget.ts"].flatMap((file) =>
-      [...readFileSync(join(sourceDir, file), "utf8").matchAll(/setWidget\(\s*("[^"]*"|'[^']*'|[^,)]+)/g)].map((match) => match[1]));
-    assert.ok(keys.length > 0);
-    assert.deepEqual([...new Set(keys)], ['"subagent-status"']);
-  });
-
   it("shows zero usage as zero, marks estimates and gaps, and never shows unknown cost as $0", () => {
     const usage = (overrides: Record<string, unknown>) => ({ ...knownUsage, ...overrides });
     const tail = (u: any) => plainRows([row({ usage: u, activity: null })], 100)[0].replace(/^.*01:36/, "01:36");
@@ -1990,17 +2016,5 @@ describe("compact widget layout", () => {
     assert.equal(tail(usage({ cost: null, costComplete: false })), "01:36  ↑12k ↓6.8k");
     assert.equal(tail(usage({ cost: 0.5, costComplete: false })), "01:36  ↑12k ↓6.8k  $0.5000+?");
     assert.equal(tail(null), "01:36");
-  });
-
-  it("truncates names and activity without inserting style resets", () => {
-    for (const icons of ["unicode", "ascii"]) {
-      const theme = ansiTheme();
-      const long = row({ name: "a-very-long-agent-name", activity: "editing a long file name", usage: null });
-      renderCompactWidgetRows([long], 30, theme, icons); // name truncated
-      renderCompactWidgetRows([long], 64, theme, icons); // activity truncated
-      const truncated = theme.calls.filter((call) => call.method === "fg" && /…|\.\.\./.test(call.text));
-      assert.equal(truncated.length, 2, icons);
-      for (const call of truncated) assert.doesNotMatch(call.text, /\x1b/, `${icons}: ${JSON.stringify(call.text)}`);
-    }
   });
 });

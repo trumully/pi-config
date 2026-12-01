@@ -1,9 +1,3 @@
-/**
- * Integration test harness for pi-interactive-subagents.
- *
- * Provides utilities to detect Herdr, create panes, run shell commands,
- * read terminal output, and clean up. It does not launch agents or call models.
- */
 import { execFileSync } from "node:child_process";
 import {
   mkdtempSync,
@@ -47,16 +41,9 @@ function herdrJson(args: string[]): any {
   return JSON.parse(stdout.trim());
 }
 
-// ── Configuration ──
-
-/** Per-test timeout in ms. Override with PI_TEST_TIMEOUT env var. */
 export const PI_TIMEOUT = Number(process.env.PI_TEST_TIMEOUT ?? "120000");
 
-// ── Backend detection ──
-
-/** Detect whether the Herdr CLI is available in this process's pane. */
 export function getAvailableBackends(): string[] {
-  // herdr-app/hc has separate native-terminal checks in herdr-core.test.ts.
   return !process.env.HC_TERMINAL_ID && isHerdrAvailable() ? ["herdr"] : [];
 }
 
@@ -91,8 +78,6 @@ export function getTabLabel(tabId: string): string | null {
   }
 }
 
-// ── Test environment ──
-
 export interface TestEnv {
   dir: string;
   surfaces: string[];
@@ -111,7 +96,7 @@ export function cleanupTestEnv(env: TestEnv): void {
     try { closeSubagentTab(tab); } catch {}
   }
   for (const surface of env.surfaces) {
-    if (env.surfaceTabs.has(surface)) continue; // Closing its tracked tab closes the pane too.
+    if (env.surfaceTabs.has(surface)) continue;
     try { closeSurface(surface); } catch {}
   }
   for (const file of env.tempFiles) {
@@ -151,8 +136,6 @@ export function untrackSurface(env: TestEnv, surface: string): void {
   }
 }
 
-// ── Cross-platform commands for pane surface tests ──
-
 function powershellLiteral(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
@@ -178,8 +161,6 @@ export function writeFileCommand(filePath: string, value: string, marker: string
   }
   return `printf '%s\\n' ${shellLiteral(value)} > ${shellLiteral(filePath)} && printf '%s\\n' ${shellLiteral(marker)}`;
 }
-
-// ── Polling helpers ──
 
 export async function waitForScreen(
   surface: string,

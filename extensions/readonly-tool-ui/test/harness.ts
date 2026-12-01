@@ -1,4 +1,3 @@
-/** Drives a tool definition's renderers the way Pi's tool row does: call slot first, then result slot. */
 import assert from "node:assert/strict";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 
@@ -9,7 +8,6 @@ export function loadTool(factory: (pi: any) => void): any {
   return definition;
 }
 
-/** A theme that emits real ANSI escapes and records every call, so tests can see styling went through it. */
 export function recordingTheme() {
   const calls: Array<{ method: string; color?: string; text: string }> = [];
   return {
@@ -29,7 +27,6 @@ export interface Row {
   durationMs?: number;
 }
 
-/** A persistent tool row; `show` re-renders it with new state, reusing slot components and shared state. */
 export function toolRow(tool: any, theme: any = recordingTheme()) {
   const state: Record<string, unknown> = {};
   let callComponent: any;

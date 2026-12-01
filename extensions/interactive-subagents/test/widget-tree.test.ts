@@ -21,7 +21,6 @@ const row = (overrides: Record<string, unknown> = {}): any => ({
   usage: knownUsage, ...overrides,
 });
 
-/** Render, check every row fits, and return plain text. */
 function plain(rows: any[], width: number, icons: any = "unicode", theme = ansiTheme()) {
   const lines = renderCompactWidgetRows(rows, width, theme, icons, 0);
   for (const line of lines) assert.ok(visibleWidth(line) <= width, `${visibleWidth(line)} > ${width}: ${JSON.stringify(line)}`);
@@ -53,7 +52,7 @@ describe("profile badge", () => {
   });
 
   it("omits unsafe icons but keeps the profile readable", () => {
-    const hostile = ["\x1b[31mX", "\x1b]0;pwned\x07", "a\nb", "\t", " ", "ab", "⚙⚙", "‮", "‍", "", "́"];
+    const hostile = ["\x1b[31mX", "\x1b]0;pwned\x07", "a\nb", "\t", " ", "ab", "⚙⚙", "\u202E", "\u200D", "", "́"];
     for (const icon of hostile) {
       for (const icons of ["unicode", "nerd", "ascii"]) {
         const [line] = plain([row({ profileIcon: icon })], 100, icons);
@@ -70,13 +69,12 @@ describe("profile badge", () => {
     const nested = row({ name: "Impl", activity: null, profileIcon: "⚙", treePrefix: "├─ " });
     assert.equal(plain([nested], 46)[0], "├─  ⠋ worker  Impl [active]  01:36  ↑12k ↓6.8k");
     assert.match(plain([nested], 60)[0], /^├─  ⠋ ⚙ worker  Impl \[active\] +01:36  ↑12k ↓6\.8k  \$0\.1230$/);
-    assert.equal(displayableProfileIcon("👩‍💻", "unicode"), "👩‍💻");
+    assert.equal(displayableProfileIcon("👩\u200D💻", "unicode"), "👩\u200D💻");
   });
 });
 
 describe("in-progress spinner", () => {
   const nerdSlice = (n: number) => String.fromCodePoint(0xF0A9E + n);
-  // Three consecutive frames per icon set, at that set's frame interval.
   const spinners = {
     unicode: { times: [0, 120, 240], frames: ["⠋", "⠙", "⠹"] },
     ascii: { times: [0, 150, 300], frames: ["|", "/", "-"] },
@@ -130,7 +128,7 @@ describe("activity in place of the active label", () => {
   });
 
   it("keeps the active label when there is no visible activity", () => {
-    for (const activity of [null, "", "   ", "\n\t ", "\x1b[31m\x1b[0m", "\x1b]0;title\x07", "​"]) {
+    for (const activity of [null, "", "   ", "\n\t ", "\x1b[31m\x1b[0m", "\x1b]0;title\x07", "\u200B"]) {
       const [line] = plain([row({ activity })], 80);
       assert.match(line, /^ ⠋ worker  WorkerName \[active\] +01:36  ↑12k ↓6\.8k  \$0\.1230$/, JSON.stringify(activity));
     }
@@ -150,20 +148,7 @@ describe("activity in place of the active label", () => {
 });
 
 describe("truncation marker", () => {
-  it("marks every cut with three periods in each icon set, and keeps an ellipsis the agent wrote", () => {
-    const long = row({
-      profile: "researcher-with-a-long-profile", name: "AnAgentWithAVeryLongName",
-      activity: "reading a file whose path goes on and on", treePrefix: "│  └─ ",
-    });
-    for (const icons of ["unicode", "nerd", "ascii"]) {
-      let cuts = 0;
-      for (let width = 1; width <= 90; width++) {
-        const [line] = plain([long, row({ kind: "starting" })], width, icons);
-        assert.doesNotMatch(line, /…/, `${icons} width ${width}: ${JSON.stringify(line)}`);
-        if (line.includes("...")) cuts++;
-      }
-      assert.ok(cuts > 0, `${icons}: no truncation was exercised`);
-    }
+  it("keeps an ellipsis the agent wrote", () => {
     assert.equal(plain([row({ activity: "thinking…" })], 80)[0].match(/· (\S+)/)?.[1], "thinking…");
   });
 });
@@ -199,17 +184,10 @@ describe("nested agent rows", () => {
     assert.equal(plain([{ ...nested, treePrefix: "|  `- " }], 21, "ascii")[0], "`- o Gra... [waiting]");
   });
 
-  it("strips controls from the tree prefix and keeps every row within the width", () => {
+  it("turns tree-prefix whitespace into spaces and drops its controls", () => {
     const hostile = row({
-      profile: "日本語", profileIcon: "\u{F06A9}", name: "名前\x1b[31mEvil", treePrefix: "\x1b]0;pwned\x07│\t‮└─\n",
+      profile: "日本語", profileIcon: "\u{F06A9}", name: "名前\x1b[31mEvil", treePrefix: "\x1b]0;pwned\x07│\t\u202E└─\n",
     });
-    for (const icons of ["unicode", "nerd", "ascii"]) {
-      for (let width = 1; width <= 60; width++) {
-        const raw = renderCompactWidgetRows([hostile], width, ansiTheme(), icons as any, 0)[0];
-        assert.ok(visibleWidth(raw) <= width, `${icons} width ${width}: ${JSON.stringify(raw)}`);
-        assert.doesNotMatch(raw, /\x1b\]|\x1b\[31m|\x07|[\n\t‮]/, `${icons} width ${width}`);
-      }
-    }
     assert.match(plain([hostile], 80)[0], /^│ └─  ⠋ 日本語  名前Evil · reading files/);
   });
 
@@ -232,5 +210,178 @@ describe("nested agent rows", () => {
       const nerd = renderCompactWidgetRows([finished], 60, plainTheme, "nerd", now)[0];
       assert.equal(nerd, ` ${String.fromCodePoint(0xF05E0)} worker  WorkerName [finished]`);
     }
+  });
+});
+
+describe("generated rows", () => {
+  const SEED = Number(process.env.WIDGET_SEED ?? 0x5eed) >>> 0;
+  const CASES = Number(process.env.WIDGET_CASES ?? 600);
+  const ONLY = process.env.WIDGET_CASE === undefined ? undefined : Number(process.env.WIDGET_CASE);
+
+  function random(seed: number) {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  const PLAIN = [..."abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_/: "];
+  const WIDE = ["日", "本", "語", "名", "前", "表", "🤖", "👩\u200D💻", "é"];
+  const CONTROLS = [
+    "\x1b[31m", "\x1b[1;4m", "\x1b[m", "\x1b[2J", "\x1b[?25l", "\x1b]0;pwned\x07",
+    "\x1b]8;;https://example.invalid\x1b\\", "\x1bPq\x1b\\", "\x9b31m", "\x1b", "\x07", "\x00", "\x7f", "\n", "\r\n", "\t",
+  ];
+  const BIDI = ["\u202E", "\u2066", "\u200F"];
+  const ICONS = [
+    "⚙", "@", "🤖", "👩\u200D💻", "\u{F06A9}", "ab", "⚙⚙", " ", "", "́",
+    "\x1b[31mX", "\x1b]0;pwned\x07", "a\nb", "\t", "\u202E", "\u200D",
+  ];
+  const KINDS = ["active", "running", "starting", "waiting", "stalled", "finished"] as const;
+  const ICON_SETS = ["unicode", "nerd", "ascii"] as const;
+  const CUT = /\.\.\./;
+  const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
+  const FORMAT_CONTROL = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
+
+  type Case = { rows: any[]; width: number; icons: (typeof ICON_SETS)[number]; now: number };
+
+  function generate(seed: number): Case {
+    const next = random(seed);
+    const int = (min: number, max: number) => min + Math.floor(next() * (max - min + 1));
+    const pick = <T,>(items: readonly T[]): T => items[int(0, items.length - 1)];
+    const chance = (p: number) => next() < p;
+    const text = (maxPieces: number, extra: readonly string[] = []) => {
+      let out = "";
+      for (let i = int(0, maxPieces); i > 0; i--) {
+        const roll = next();
+        out += roll < 0.7 ? pick(PLAIN) : roll < 0.85 ? pick(WIDE) : roll < 0.95 || !extra.length ? pick(CONTROLS) : pick(extra);
+      }
+      return out;
+    };
+    const treePrefix = () => {
+      const depth = int(0, 4);
+      if (depth === 0) return chance(0.2) ? text(4, BIDI) : undefined;
+      const ascii = chance(0.3);
+      const pieces = Array.from({ length: depth - 1 }, () => pick(ascii ? ["|  ", "   "] : ["│  ", "   "]));
+      pieces.push(pick(ascii ? ["|- ", "`- "] : ["├─ ", "└─ ", "└─"]));
+      let prefix = pieces.join("");
+      for (let i = int(0, 2); i > 0; i--) {
+        const at = int(0, prefix.length);
+        prefix = prefix.slice(0, at) + pick([...CONTROLS, ...BIDI]) + prefix.slice(at);
+      }
+      return prefix;
+    };
+    const usage = () => chance(0.25) ? null : {
+      inputTokens: chance(0.2) ? null : int(0, 3_000_000),
+      outputTokens: chance(0.2) ? null : int(0, 3_000_000),
+      cost: chance(0.3) ? null : int(0, 500_000) / 10_000,
+      costEstimated: chance(0.3),
+      costComplete: chance(0.7),
+    };
+    const rows = Array.from({ length: int(1, 3) }, () => ({
+      profile: chance(0.15) ? undefined : text(24),
+      profileIcon: chance(0.4) ? undefined : pick(ICONS),
+      name: text(chance(0.2) ? 60 : 16),
+      kind: pick(KINDS),
+      activity: chance(0.2) ? null : text(chance(0.3) ? 80 : 20),
+      elapsed: pick(["", "01:36", "1:02:03"]),
+      usage: usage(),
+      treePrefix: treePrefix(),
+    }));
+    const width = chance(0.03) ? int(-3, 0) : chance(0.6) ? int(1, 50) : int(51, 160);
+    return { rows, width, icons: pick(ICON_SETS), now: int(0, 2_000_000_000) };
+  }
+
+  function forEachCase(check: (generated: Case) => void) {
+    const indices = ONLY === undefined ? Array.from({ length: CASES }, (_, i) => i) : [ONLY];
+    for (const index of indices) {
+      const generated = generate((SEED + Math.imul(index, 0x9e3779b1)) >>> 0);
+      try {
+        check(generated);
+      } catch (error: any) {
+        const replay = `WIDGET_SEED=${SEED} WIDGET_CASE=${index} ${JSON.stringify(generated)}`;
+        throw new assert.AssertionError({ message: `${replay}\n${error.message}` });
+      }
+    }
+  }
+
+  const hasVisibleText = (text: string | null) =>
+    !!text && stripTerminalSequences(text).replace(/[\x00-\x1f\x7f-\x9f\s]/g, "") !== "";
+
+  it("fits every row in the width, with or without styling", () => {
+    const seen = { empty: 0, narrow: 0, nested: 0, wide: 0 };
+    forEachCase(({ rows, width, icons, now }) => {
+      for (const theme of [plainTheme, ansiTheme()]) {
+        const lines = renderCompactWidgetRows(rows, width, theme, icons, now);
+        if (width <= 0) {
+          assert.deepEqual(lines, []);
+          seen.empty++;
+          continue;
+        }
+        assert.equal(lines.length, rows.length);
+        for (const line of lines) {
+          assert.ok(visibleWidth(line) <= width, `${visibleWidth(line)} > ${width}: ${JSON.stringify(line)}`);
+          const shown = stripTerminalSequences(line);
+          if (/^ *[│├└|`]/.test(shown)) seen.nested++;
+          if (/[　-鿿]|\p{Extended_Pictographic}/u.test(shown)) seen.wide++;
+        }
+        if (width < 20) seen.narrow++;
+      }
+    });
+    if (ONLY === undefined) for (const [label, count] of Object.entries(seen)) assert.ok(count > 0, `no ${label} case`);
+  });
+
+  it("passes no control or format character from agent text to the theme or the terminal", () => {
+    let hostile = 0;
+    forEachCase(({ rows, width, icons, now }) => {
+      if (rows.some((r) => [r.profile, r.name, r.activity, r.treePrefix].some((field) => field && CONTROL.test(field)))) hostile++;
+      for (const line of renderCompactWidgetRows(rows, width, plainTheme, icons, now)) {
+        const shown = line.replaceAll("\x1b[0m", "");
+        assert.doesNotMatch(shown, CONTROL, JSON.stringify(line));
+        assert.doesNotMatch(shown, FORMAT_CONTROL, JSON.stringify(line));
+      }
+      const theme = ansiTheme();
+      renderCompactWidgetRows(rows, width, theme, icons, now);
+      for (const call of theme.calls) assert.doesNotMatch(call.text, CONTROL, `${call.method}: ${JSON.stringify(call.text)}`);
+    });
+    if (ONLY === undefined) assert.ok(hostile > CASES / 4, `only ${hostile} cases carried controls`);
+  });
+
+  it("cuts text with three periods, inside the text's own color", () => {
+    const cuts = { unicode: 0, nerd: 0, ascii: 0 };
+    const coloredCuts = { unicode: 0, nerd: 0, ascii: 0 };
+    forEachCase(({ rows, width, icons, now }) => {
+      const theme = ansiTheme();
+      for (const line of renderCompactWidgetRows(rows, width, theme, icons, now)) {
+        const shown = stripTerminalSequences(line);
+        assert.doesNotMatch(shown, /…/, JSON.stringify(shown));
+        if (CUT.test(shown)) cuts[icons]++;
+      }
+      for (const call of theme.calls) if (call.method === "fg" && CUT.test(call.text)) coloredCuts[icons]++;
+    });
+    if (ONLY === undefined) {
+      for (const icons of ICON_SETS) {
+        assert.ok(cuts[icons] > 0, `${icons}: no cut was exercised`);
+        assert.ok(coloredCuts[icons] > 0, `${icons}: no cut reached the theme`);
+      }
+    }
+  });
+
+  it("always shows the state, and never a price for unknown cost", () => {
+    forEachCase(({ rows, width, icons, now }) => {
+      renderCompactWidgetRows(rows, width, plainTheme, icons, now).forEach((raw, i) => {
+        const line = stripTerminalSequences(raw);
+        const label = `[${rows[i].kind}]`;
+        if (width < label.length) {
+          assert.ok(line.startsWith("[") && visibleWidth(line) === width, `${label} at ${width}: ${JSON.stringify(line)}`);
+        } else if (rows[i].kind !== "active" || !hasVisibleText(rows[i].activity)) {
+          assert.ok(line.includes(label), `${label} missing: ${JSON.stringify(line)}`);
+        }
+        if (rows[i].usage?.cost == null) assert.doesNotMatch(line, /\$/, JSON.stringify(line));
+      });
+    });
   });
 });

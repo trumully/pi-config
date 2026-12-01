@@ -6,7 +6,6 @@ const SIDECAR_VERSION = 1;
 const FINAL_SIDECAR_SOURCE = "claude-code-cost-state";
 const LIVE_SIDECAR_SOURCE = "claude-code-statusline";
 
-/** Claude Code reports a price estimate, not a provider-billed final charge. */
 export interface ClaudeCostEstimate {
   estimated: true;
   cost: number | null;
@@ -16,7 +15,6 @@ export interface ClaudeCostEstimate {
   cacheReadTokens: number | null;
   cacheWriteTokens: number | null;
   sessionId: string | null;
-  /** Claude explicitly reported that at least one model's price is unknown. */
   costExplicitlyUnknown?: boolean;
 }
 
@@ -39,7 +37,6 @@ function sumModelMetric(modelUsage: unknown, key: string): number | null {
   return found ? total : null;
 }
 
-/** Read the last Claude `cost-state` transcript record without retaining message content. */
 export function readClaudeCostEstimate(transcriptFile: string | null): ClaudeCostEstimate | null {
   if (!transcriptFile) return null;
 
@@ -53,7 +50,6 @@ export function readClaudeCostEstimate(transcriptFile: string | null): ClaudeCos
           latest = entry as Record<string, unknown>;
         }
       } catch {
-        // Ignore incomplete trailing lines in a transcript that was still flushing.
       }
     }
   } catch {
@@ -76,7 +72,6 @@ export function readClaudeCostEstimate(transcriptFile: string | null): ClaudeCos
   };
 }
 
-/** Prefer final Claude totals, but retain the latest live cost when no final cost exists. */
 export function reconcileClaudeCostEstimates(
   live: ClaudeCostEstimate | null,
   final: ClaudeCostEstimate | null,
@@ -86,8 +81,6 @@ export function reconcileClaudeCostEstimates(
 
   const sessionMismatch = Boolean(final.sessionId && live.sessionId && final.sessionId !== live.sessionId);
   if (sessionMismatch) return final;
-  // An explicit unknown-model signal is authoritative: do not turn an unknown
-  // final cost into a known number using an older status-line snapshot.
   if (final.costExplicitlyUnknown) return final;
 
   const finalCostAvailable = final.costAvailable && nonnegativeNumber(final.cost) !== null;
@@ -104,7 +97,6 @@ export function reconcileClaudeCostEstimates(
   };
 }
 
-/** Persist one small per-run usage sidecar for the footer; never copies transcript text. */
 export function writeClaudeUsageSidecar(
   path: string,
   estimate: ClaudeCostEstimate | null,
@@ -130,7 +122,6 @@ export function writeClaudeUsageSidecar(
   renameSync(temp, path);
 }
 
-/** Read and validate a usage sidecar written by this module. */
 export function readClaudeUsageSidecar(path: string): ClaudeCostEstimate | null {
   try {
     const record = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;

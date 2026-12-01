@@ -1,18 +1,3 @@
-/**
- * Extension loaded into sub-agents.
- * - Shows an on-demand agent identity + available tools panel (toggle with Ctrl+Alt+O)
- * - Provides an `ask_question` tool for asking the parent orchestrator a question
- *
- * Subagents do NOT self-terminate via a tool. Auto-exit agents shut down
- * automatically once the agent has settled (see the `agent_settled` handler;
- * `agent_end` is not final because Pi may still retry or run queued work);
- * interactive agents end when the human exits the pane.
- *
- * `ask_question` keeps the session OPEN: it writes a `${sessionFile}.ask`
- * signal the parent's watcher picks up, parks the session in a "waiting" state
- * (the handoff controller blocks auto-exit until a reply arrives), and the parent
- * replies with subagent_message - which lands as the subagent's next input.
- */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -28,21 +13,6 @@ import {
   type ProactiveCompactionConfig,
 } from "./proactive-compaction.ts";
 
-/**
- * Number of child subagents this session itself still has in flight.
- *
- * When this extension is loaded inside a subagent that can spawn its own
- * children (e.g. a worker delegating to scout/researcher), `index.ts` runs in
- * the same process and publishes a live count through a shared process-global
- * symbol. A subagent that spawns children and then writes a "waiting for
- * results" message would otherwise auto-exit the instant that turn ends -
- * killing the session before its children report back. Reading this count lets
- * `agent_end` keep the session open until every child has finished and its
- * result has been delivered.
- *
- * Returns 0 when the spawning tools aren't loaded (scout/researcher, or a
- * standalone session), so those agents auto-exit exactly as before.
- */
 export function runningChildrenCount(): number {
   const fn = (globalThis as any)[Symbol.for("pi-subagents/running-children-count")];
   if (typeof fn !== "function") return 0;
@@ -60,14 +30,6 @@ export function shouldAutoExitOnAgentEnd(
 ): boolean {
   if (handoffPending) return false;
 
-  // Manual input should not strand an auto-exit subagent. If the latest agent
-  // turn completed normally, close the session. Escape/abort still leaves it
-  // open for inspection or another prompt.
-  //
-  // stopReason: "error" (e.g. exhausted retries on a provider overload) also
-  // returns true - we want to shut down so the parent is woken up - but we
-  // pair this with findLatestAssistantError() so the parent learns it was an
-  // error, not a clean completion.
   if (messages) {
     for (let i = messages.length - 1; i >= 0; i--) {
       const msg = messages[i];
@@ -85,15 +47,6 @@ export interface SubagentErrorInfo {
   stopReason: "error";
 }
 
-/**
- * If the last assistant message in the turn ended with `stopReason: "error"`
- * (typically auto-retry exhausted on an overload / rate limit / server error),
- * return its error info so the parent orchestrator can surface a clear
- * failure instead of silently treating the run as completed.
- *
- * Returns `null` when the latest assistant turn completed normally or was
- * aborted by the user (handled separately by shouldAutoExitOnAgentEnd).
- */
 export function findLatestAssistantError(
   messages: any[] | undefined,
 ): SubagentErrorInfo | null {
@@ -112,8 +65,6 @@ export function findLatestAssistantError(
 }
 
 export default function (pi: ExtensionAPI) {
-  // This module is explicitly loaded into Pi subagents, not the orchestrator.
-  // Keep it inert if it is ever discovered in a non-child session.
   const runningChildId = process.env.PI_SUBAGENT_ID?.trim();
   const sessionFile = process.env.PI_SUBAGENT_SESSION?.trim();
   if (!runningChildId || !sessionFile) return;
@@ -121,7 +72,6 @@ export default function (pi: ExtensionAPI) {
   let toolNames: string[] = [];
   let panelVisible = false;
 
-  // Read subagent identity from env vars (set by parent orchestrator)
   const subagentName = process.env.PI_SUBAGENT_NAME ?? "";
   const subagentAgent = process.env.PI_SUBAGENT_AGENT ?? "";
   const autoExit = process.env.PI_SUBAGENT_AUTO_EXIT === "1";
@@ -176,7 +126,6 @@ export default function (pi: ExtensionAPI) {
     );
   }
 
-  // Keep the child tools panel hidden until explicitly requested.
   pi.on("session_start", (_event, ctx) => {
     recorder.sessionStart();
     const tools = pi.getAllTools();
@@ -216,11 +165,6 @@ export default function (pi: ExtensionAPI) {
       return;
     }
 
-    // Surface stopReason: "error" turns (auto-retry exhausted, provider
-    // overload, etc.) to the parent via the .exit sidecar so the watcher
-    // can report a clear failure with the underlying error message.
-    // Without this the parent would only see exit code 0 and a stale
-    // assistant message, mistaking the crash for a successful completion.
     const errorInfo = findLatestAssistantError(handoff.lastRunMessages());
     if (errorInfo) {
       try {
@@ -233,8 +177,6 @@ export default function (pi: ExtensionAPI) {
           }),
         );
       } catch {
-        // Best effort - even without the sidecar, watcher's session-file
-        // fallback can still recover the errorMessage.
       }
     }
 
@@ -302,11 +244,8 @@ export default function (pi: ExtensionAPI) {
     recorder.sessionShutdown((event as any).reason);
   });
 
-  // Register after lifecycle handlers so sessionStart initializes the activity
-  // snapshot before the first progress publication, and shutdown disables it.
   registerSubagentProgress(pi, recorder, runningChildrenCount);
 
-  // Toggle the child tools panel with Ctrl+Alt+O.
   pi.registerShortcut("ctrl+alt+o", {
     description: "Toggle subagent tools panel",
     handler: (ctx) => {
@@ -349,9 +288,6 @@ export default function (pi: ExtensionAPI) {
         );
       }
 
-      // Keep the session open: suppress auto-exit for this turn and park in the
-      // "waiting" phase. The parent's watcher picks up the `.ask` signal and
-      // notifies the orchestrator, who replies via subagent_message.
       handoff.askQuestion();
       recorder.askQuestion();
       const askData = {
@@ -360,7 +296,6 @@ export default function (pi: ExtensionAPI) {
         agent: process.env.PI_SUBAGENT_AGENT ?? "",
         question: params.question,
       };
-      // Write atomically so the parent watcher never reads a partial question.
       const askFile = `${sessionFile}.ask`;
       const tempFile = `${askFile}.tmp-${process.pid}-${askData.id}`;
       writeFileSync(tempFile, JSON.stringify(askData));
@@ -377,9 +312,6 @@ export default function (pi: ExtensionAPI) {
         ],
         details: { question: params.question },
       };
-      // Pi's agent loop uses `terminate` to skip the automatic model request
-      // after this tool batch. `Object.assign` keeps the result compatible with
-      // older peer type definitions that don't declare this runtime field.
       return Object.assign(result, { terminate: true as const });
     },
 

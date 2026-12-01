@@ -14,15 +14,12 @@ export type StatusActivityPhase = "starting" | "active" | "waiting" | "done";
 export interface StatusConfig {
   enabled: boolean;
   icons: StatusIconSet;
-  /** Show a role glyph in profile badges when the icon set can draw it. */
   profileIcons: boolean;
   lineLimit: number;
 }
 
-/** Display modes from before the tree widget; accepted and ignored. */
 const LEGACY_STATUS_MODES = ["compact", "minimal", "full"];
 
-/** unicode: portable symbols; nerd: Nerd Font private-use glyphs; ascii: plain ASCII. */
 export type StatusIconSet = "unicode" | "nerd" | "ascii";
 
 export type StatusObservation =
@@ -31,7 +28,6 @@ export type StatusObservation =
       updatedAt: number;
       sequence: number;
       phase: StatusActivityPhase;
-      active?: boolean;
       activeScope?: string;
       activeSince?: number;
       waitingSince?: number;
@@ -66,17 +62,11 @@ export interface SubagentStatusState {
 
 export interface StatusSnapshot {
   kind: SubagentStatusKind;
-  elapsedMs: number;
   elapsedText: string;
-  activeSinceMs: number | null;
   activeDurationText: string | null;
   activeScope: string | null;
-  waitingSinceMs: number | null;
   waitingDurationText: string | null;
-  latestEvent: string | null;
   activityLabel: string | null;
-  snapshotState: StatusSnapshotState;
-  snapshotError: string | null;
   snapshotProblemText: string | null;
   statusLabel: string | null;
 }
@@ -131,22 +121,11 @@ function boundStatusLine(line: string): string {
   return truncateText(line.replace(/\s+/g, " ").trim(), MAX_STATUS_LINE_LENGTH);
 }
 
-function snapshotProblemLabel(snapshotState: StatusSnapshotState): string | null {
-  if (snapshotState === "wrong-id") return "wrong activity id";
-  return null;
-}
-
-function activityLabel(snapshot: Pick<StatusSnapshot, "activityLabel" | "activeScope">): string | null {
-  return snapshot.activityLabel ?? snapshot.activeScope;
-}
-
 export function parseStatusConfig(rawConfig: unknown, source = "config.json"): StatusConfig {
   const config = requireObject(rawConfig, source, "root");
   const status = requireObject(config.status, source, "status");
   rejectUnsupportedKeys(status, ["enabled", "mode", "icons", "profileIcons"], source, "status");
   const enabled = requireBoolean(status.enabled, source, "status.enabled");
-  // Every mode now draws the same tree. Old values stay valid so existing
-  // configs keep loading; anything else is still a typo worth reporting.
   if (status.mode !== undefined && !LEGACY_STATUS_MODES.includes(status.mode as string)) {
     invalidStatusConfig(
       source,
@@ -169,10 +148,6 @@ export function parseStatusConfig(rawConfig: unknown, source = "config.json"): S
   };
 }
 
-/**
- * Load status from the shared subagent config. Explicit paths read only those
- * two files, never the user's agent-directory config.
- */
 export function loadStatusConfig(configPath?: string, examplePath?: string): StatusConfig {
   const candidates = configPath === undefined && examplePath === undefined
     ? subagentConfigCandidates()
@@ -222,28 +197,20 @@ export function createStatusState(params: {
 type PresentObservation = Extract<StatusObservation, { snapshot: "present" }>;
 type ProblemObservation = Exclude<StatusObservation, { snapshot: "present" }>;
 
-export type StatusOrderingVerdict = "accept" | "stale" | "overridden";
-
-export function statusOrderingVerdict(
-  state: SubagentStatusState,
-  updatedAt: number,
-  sequence: number,
-): StatusOrderingVerdict {
+function isOutOfOrder(state: SubagentStatusState, updatedAt: number, sequence: number): boolean {
   const lastAt = state.lastActivityAtMs;
   const lastSequence = state.lastActivitySequence;
   if (lastAt != null && (
     updatedAt < lastAt ||
     (updatedAt === lastAt && lastSequence != null && sequence < lastSequence)
-  )) return "stale";
+  )) return true;
 
   const overrideAt = state.localOverrideAtMs;
   const overrideSequence = state.localOverrideSequence;
-  if (overrideAt != null && (
+  return overrideAt != null && (
     updatedAt < overrideAt ||
     (updatedAt === overrideAt && overrideSequence != null && sequence <= overrideSequence)
-  )) return "overridden";
-
-  return "accept";
+  );
 }
 
 function recordSnapshotProblem(
@@ -267,7 +234,7 @@ export function observeStatus(
 ): SubagentStatusState {
   if (state.source === "claude") return state;
   if (observation.snapshot !== "present") return recordSnapshotProblem(state, observation, now);
-  if (statusOrderingVerdict(state, observation.updatedAt, observation.sequence) !== "accept") return state;
+  if (isOutOfOrder(state, observation.updatedAt, observation.sequence)) return state;
   return acceptActivity(state, observation, now);
 }
 
@@ -279,7 +246,7 @@ function acceptActivity(
   const updatedAt = observation.updatedAt;
   const sequence = observation.sequence;
   const phase = observation.phase;
-  const activeNow = phase === "active" || observation.active === true;
+  const activeNow = phase === "active";
   const activeSinceMs = activeNow
     ? observation.activeSince ?? state.activeSinceMs ?? updatedAt
     : null;
@@ -366,7 +333,7 @@ function classifyPresentState(state: SubagentStatusState, now: number): Classifi
 }
 
 function classifyProblemState(state: SubagentStatusState, now: number): ClassifiedStatus {
-  const problemLabel = snapshotProblemLabel(state.snapshotState);
+  const problemLabel = state.snapshotState === "wrong-id" ? "wrong activity id" : null;
   const hasValidSnapshot = state.lastActivityAtMs != null;
 
   if (!hasValidSnapshot) {
@@ -390,23 +357,17 @@ function classifyProblemState(state: SubagentStatusState, now: number): Classifi
 }
 
 export function classifyStatus(state: SubagentStatusState, now: number): StatusSnapshot {
-  const elapsedMs = Math.max(0, now - state.startTimeMs);
-  const elapsedText = formatElapsedDuration(elapsedMs);
+  const since = (ms: number | null) => (ms == null ? null : formatElapsedDuration(now - ms));
+  const elapsedText = formatElapsedDuration(Math.max(0, now - state.startTimeMs));
 
   if (state.source === "claude") {
     return {
       kind: "running",
-      elapsedMs,
       elapsedText,
-      activeSinceMs: null,
       activeDurationText: null,
       activeScope: null,
-      waitingSinceMs: null,
       waitingDurationText: null,
-      latestEvent: null,
       activityLabel: null,
-      snapshotState: state.snapshotState,
-      snapshotError: null,
       snapshotProblemText: null,
       statusLabel: null,
     };
@@ -416,30 +377,14 @@ export function classifyStatus(state: SubagentStatusState, now: number): StatusS
     ? classifyPresentState(state, now)
     : classifyProblemState(state, now);
 
-  const activeDurationText = state.activeSinceMs == null
-    ? null
-    : formatElapsedDuration(now - state.activeSinceMs);
-  const waitingDurationText = state.waitingSinceMs == null
-    ? null
-    : formatElapsedDuration(now - state.waitingSinceMs);
-  const snapshotProblemText = state.snapshotProblemSinceMs == null
-    ? null
-    : formatElapsedDuration(now - state.snapshotProblemSinceMs);
-
   return {
     kind,
-    elapsedMs,
     elapsedText,
-    activeSinceMs: state.activeSinceMs,
-    activeDurationText,
+    activeDurationText: since(state.activeSinceMs),
     activeScope: state.activeScope,
-    waitingSinceMs: state.waitingSinceMs,
-    waitingDurationText,
-    latestEvent: state.latestEvent,
+    waitingDurationText: since(state.waitingSinceMs),
     activityLabel: state.activityLabel,
-    snapshotState: state.snapshotState,
-    snapshotError: state.snapshotError,
-    snapshotProblemText,
+    snapshotProblemText: since(state.snapshotProblemSinceMs),
     statusLabel,
   };
 }
@@ -473,61 +418,24 @@ export function advanceStatusState(
   };
 }
 
-function formatActiveDetail(snapshot: StatusSnapshot): string {
-  const label = activityLabel(snapshot);
-  if (!label) return "active";
-  const duration = snapshot.activeDurationText ? ` ${snapshot.activeDurationText}` : "";
-  return `active (${label}${duration})`;
-}
-
-function formatWaitingDetail(snapshot: StatusSnapshot): string {
-  const duration = snapshot.waitingDurationText ? ` ${snapshot.waitingDurationText}` : "";
-  return `waiting${duration}`;
-}
-
-function formatStalledDetail(snapshot: StatusSnapshot): string {
-  const detail = snapshot.statusLabel ? ` (${snapshot.statusLabel})` : "";
-  const duration = snapshot.snapshotProblemText ? ` ${snapshot.snapshotProblemText}` : "";
-  return `stalled${duration}${detail}`;
-}
-
-export function formatStatusLine(name: string, snapshot: StatusSnapshot): string {
-  const boundedName = normalizeStatusName(name);
-
-  if (snapshot.kind === "starting") {
-    const label = snapshot.statusLabel ? ` (${snapshot.statusLabel})` : "";
-    return boundStatusLine(`${boundedName} running ${snapshot.elapsedText}, starting${label}.`);
-  }
-
-  if (snapshot.kind === "running") {
-    return boundStatusLine(`${boundedName} running ${snapshot.elapsedText}.`);
-  }
-
-  if (snapshot.kind === "active") {
-    return boundStatusLine(`${boundedName} running ${snapshot.elapsedText}, ${formatActiveDetail(snapshot)}.`);
-  }
-
-  if (snapshot.kind === "waiting") {
-    const problem = snapshot.statusLabel ? ` (${snapshot.statusLabel})` : "";
-    return boundStatusLine(`${boundedName} running ${snapshot.elapsedText}, ${formatWaitingDetail(snapshot)}${problem}.`);
-  }
-
-  return boundStatusLine(`${boundedName} running ${snapshot.elapsedText}, ${formatStalledDetail(snapshot)}.`);
-}
-
 export function formatTransitionLine(
   name: string,
   snapshot: StatusSnapshot,
   transition: Exclude<SubagentStatusTransition, null>,
 ): string {
-  const boundedName = normalizeStatusName(name);
+  const after = (text: string | null) => (text ? ` ${text}` : "");
+  const prefix = `${normalizeStatusName(name)} running ${snapshot.elapsedText}`;
 
-  if (transition === "recovered") {
-    const detail = snapshot.kind === "waiting" ? formatWaitingDetail(snapshot) : formatActiveDetail(snapshot);
-    return boundStatusLine(`${boundedName} running ${snapshot.elapsedText}, recovered; ${detail}.`);
+  if (transition === "stalled") {
+    const detail = snapshot.statusLabel ? ` (${snapshot.statusLabel})` : "";
+    return boundStatusLine(`${prefix}, stalled${after(snapshot.snapshotProblemText)}${detail}.`);
   }
-
-  return formatStatusLine(boundedName, snapshot);
+  if (snapshot.kind === "waiting") {
+    return boundStatusLine(`${prefix}, recovered; waiting${after(snapshot.waitingDurationText)}.`);
+  }
+  const label = snapshot.activityLabel ?? snapshot.activeScope;
+  const active = label ? `active (${label}${after(snapshot.activeDurationText)})` : "active";
+  return boundStatusLine(`${prefix}, recovered; ${active}.`);
 }
 
 export function capStatusLines(lines: string[], lineLimit: number): CappedStatusLines {
