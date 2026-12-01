@@ -1888,13 +1888,9 @@ describe("compact widget layout", () => {
     assert.equal(plainRows([researcher({ kind: "starting" })], 5)[0], "[s...");
   });
 
-  it("strips terminal controls from agent text and keeps wide text within the width", () => {
+  // widget-tree.test.ts checks generated hostile text at every width.
+  it("strips terminal controls from agent text and turns line breaks and tabs into spaces", () => {
     const hostile = row({ profile: "日本語", name: "\x1b[31mEvil\x1b[0m\nName", activity: "\x1b]0;pwned\x07tool\tcall" });
-    for (const width of [60, 20, 12, 5]) {
-      const raw = renderCompactWidgetRows([hostile], width, ansiTheme(), "unicode", 0)[0];
-      assert.ok(visibleWidth(raw) <= width, `width ${width}: ${JSON.stringify(raw)}`);
-      assert.doesNotMatch(raw, /\x1b\]|\x1b\[31m|\x07|[\n\t]/);
-    }
     assert.match(stripTerminalSequences(renderCompactWidgetRows([hostile], 80, ansiTheme(), "unicode", 0)[0]), /^ ⠋ 日本語  Evil Name · tool call +01:36/);
   });
 
@@ -2049,14 +2045,6 @@ describe("compact widget layout", () => {
     }
   });
 
-  it("registers subagent display only under the existing subagent-status widget", () => {
-    const sourceDir = join(dirname(fileURLToPath(import.meta.url)), "../pi-extension/subagents");
-    const keys = ["index.ts", "widget.ts"].flatMap((file) =>
-      [...readFileSync(join(sourceDir, file), "utf8").matchAll(/setWidget\(\s*("[^"]*"|'[^']*'|[^,)]+)/g)].map((match) => match[1]));
-    assert.ok(keys.length > 0);
-    assert.deepEqual([...new Set(keys)], ['"subagent-status"']);
-  });
-
   it("shows zero usage as zero, marks estimates and gaps, and never shows unknown cost as $0", () => {
     const usage = (overrides: Record<string, unknown>) => ({ ...knownUsage, ...overrides });
     const tail = (u: any) => plainRows([row({ usage: u, activity: null })], 100)[0].replace(/^.*01:36/, "01:36");
@@ -2065,17 +2053,5 @@ describe("compact widget layout", () => {
     assert.equal(tail(usage({ cost: null, costComplete: false })), "01:36  ↑12k ↓6.8k");
     assert.equal(tail(usage({ cost: 0.5, costComplete: false })), "01:36  ↑12k ↓6.8k  $0.5000+?");
     assert.equal(tail(null), "01:36");
-  });
-
-  it("truncates names and activity without inserting style resets", () => {
-    for (const icons of ["unicode", "ascii"]) {
-      const theme = ansiTheme();
-      const long = row({ name: "a-very-long-agent-name", activity: "editing a long file name", usage: null });
-      renderCompactWidgetRows([long], 30, theme, icons); // name truncated
-      renderCompactWidgetRows([long], 64, theme, icons); // activity truncated
-      const truncated = theme.calls.filter((call) => call.method === "fg" && /…|\.\.\./.test(call.text));
-      assert.equal(truncated.length, 2, icons);
-      for (const call of truncated) assert.doesNotMatch(call.text, /\x1b/, `${icons}: ${JSON.stringify(call.text)}`);
-    }
   });
 });

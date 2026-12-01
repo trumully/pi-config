@@ -61,7 +61,7 @@ export function displaySafe(text: string): string {
   return stripTerminalSequences(text)
     .replace(/\r\n?/g, "\n")
     .replace(/\t/g, "  ")
-    .replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f‎‏‪-‮⁦-⁩]/g, "");
+    .replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "");
 }
 
 function oneLine(text: string): string {
