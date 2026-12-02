@@ -15,10 +15,11 @@ Pass arguments without the leading `gh` executable:
 ```js
 gh_readonly({ args: ["repo", "view", "OWNER/REPO", "--json", "nameWithOwner,url,defaultBranchRef"] })
 gh_readonly({ args: ["pr", "view", "123", "--repo", "OWNER/REPO", "--json", "title,body,state,url"] })
+gh_readonly({ args: ["search", "repos", "QUERY", "--limit", "5", "--json", "fullName,url"] })
 gh_readonly({ args: ["api", "repos/OWNER/REPO/commits?path=docs/README.md&per_page=10&page=1"] })
 ```
 
-The tool allows selected repository, PR, issue, release, CI metadata, and search commands. `repo view` requires a positional `OWNER/REPO` (not `--repo`); PR, issue, release, and run commands require `--repo OWNER/REPO`. `repo list --source` is a boolean flag and takes no value. REST requests require a relative `repos/OWNER/REPO/...` endpoint and always use GET. You can omit `--method GET`. Command and flag allowlists reject everything else.
+The tool allows selected repository, PR, issue, release, CI metadata, and search commands. `repo view` requires a positional `OWNER/REPO` (not `--repo`); PR, issue, release, and run commands require `--repo OWNER/REPO`. `repo list --source` is a boolean flag and takes no value. Use `search repos` for repository discovery. REST requests require a relative `repos/OWNER/REPO/...` endpoint and always use GET. You can omit `--method GET`. Command and flag allowlists reject everything else.
 
 Result details include `status`, `exitCode` (null when unavailable), `truncated`, and `durationMs`. Execution failures are marked as tool errors, with separate statuses for cancellation, timeout, missing executable, authentication, capture overflow, and other command failures. Nonzero exit output is retained within the same display limits; for example, failed PR checks may still contain useful results. No startup probes or automatic retries run.
 

@@ -32,6 +32,7 @@ const COMMANDS: Record<string, { flags: Record<string, "value" | "boolean">; pos
   "release view": { flags: { ...commonRepoFlags, "--json": "value", "--jq": "value" }, positional: [1] },
   "run list": { flags: { ...commonRepoFlags, "--branch": "value", "--commit": "value", "--event": "value", "--status": "value", "--workflow": "value", "--limit": "value", "--json": "value", "--jq": "value" }, positional: [0] },
   "run view": { flags: { ...commonRepoFlags, "--json": "value", "--jq": "value" }, positional: [1] },
+  "search repos": { flags: { "--owner": "value", "--language": "value", "--visibility": "value", "--limit": "value", "--json": "value", "--jq": "value" }, positional: [1] },
   "search code": { flags: { "--repo": "value", "--owner": "value", "--language": "value", "--filename": "value", "--extension": "value", "--match": "value", "--limit": "value" }, positional: [1] },
   "search issues": { flags: { "--repo": "value", "--state": "value", "--label": "value", "--author": "value", "--assignee": "value", "--limit": "value", "--sort": "value", "--order": "value" }, positional: [1] },
   "search prs": { flags: { "--repo": "value", "--state": "value", "--label": "value", "--author": "value", "--assignee": "value", "--base": "value", "--head": "value", "--limit": "value", "--sort": "value", "--order": "value" }, positional: [1] },
@@ -63,7 +64,10 @@ export function validateReadonlyGhArgs(input: unknown): string[] {
   if (!Array.isArray(input) || input.length < 1 || input.length > 40 || !input.every((v) => typeof v === "string")) {
     return reject("args must be an array of 1 to 40 strings");
   }
-  const args = input as string[];
+  const raw = input as string[];
+  const args = raw[0] === "search" && raw[1] === "repositories"
+    ? ["search", "repos", ...raw.slice(2)]
+    : raw;
   if (args.some((v) => v.length > 2048 || /[\0\r\n]/.test(v))) return reject("arguments contain invalid characters or are too long");
 
   if (args[0] === "api") {
@@ -248,7 +252,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "gh_readonly",
     label: "GitHub (read-only)",
-    description: "Run a strictly allowlisted, read-only `gh` command using an argument array (no shell). Supports repository/PR/issue/release/run inspection, search, and explicit `repos/OWNER/REPO/...` REST endpoints. API calls default to GET; only GET is allowed. Commit history accepts nested paths in the `path` query parameter. For repo view, pass OWNER/REPO as a positional argument; for PR/issue/release/run commands, supply --repo OWNER/REPO. Workflow runs expose metadata only; log download flags are blocked to avoid local file writes. Writes, auth/config, clone/download, local file I/O, browser, GraphQL, arbitrary flags, and watch mode are blocked. Output is capped at 32 KiB/500 lines; requests time out after 30 seconds.",
+    description: "Run a strictly allowlisted, read-only `gh` command using an argument array (no shell). Supports repository/PR/issue/release/run inspection, bounded repository discovery via `search repos`, and explicit `repos/OWNER/REPO/...` REST endpoints. API calls default to GET; only GET is allowed. Commit history accepts nested paths in the `path` query parameter. For repo view, pass OWNER/REPO as a positional argument; for PR/issue/release/run commands, supply --repo OWNER/REPO. Workflow runs expose metadata only; log download flags are blocked to avoid local file writes. Writes, auth/config, clone/download, local file I/O, browser, GraphQL, arbitrary flags, and watch mode are blocked. Output is capped at 32 KiB/500 lines; requests time out after 30 seconds.",
     parameters: Args,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     async execute(_toolCallId, params, signal) {

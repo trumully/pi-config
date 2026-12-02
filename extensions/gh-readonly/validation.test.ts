@@ -48,4 +48,14 @@ describe("gh_readonly arguments", () => {
       contents + "?path=docs/README.md",
     ]) assert.throws(() => validateReadonlyGhArgs(["api", endpoint]), /gh_readonly rejected arguments:/, endpoint);
   });
+
+  it("allows bounded repository search and normalizes the historical spelling", () => {
+    const flags = ["example", "--limit", "3", "--json", "fullName,url", "--jq", ".[].url"];
+    for (const subcommand of ["repos", "repositories"]) {
+      assert.deepEqual(validateReadonlyGhArgs(["search", subcommand, ...flags]), ["search", "repos", ...flags]);
+    }
+    for (const flags of [["--limit", "101"], ["--web"], ["--template", "{{.}}"]]) {
+      assert.throws(() => validateReadonlyGhArgs(["search", "repos", "example", ...flags]), /gh_readonly rejected arguments:/);
+    }
+  });
 });
