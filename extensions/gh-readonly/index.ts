@@ -50,6 +50,15 @@ function safeValue(flag: string, value: string): boolean {
   return true;
 }
 
+function safeRestQuery(path: string, query: string): boolean {
+  const commitHistory = /^repos\/[^/]+\/[^/]+\/commits$/.test(path);
+  return query.split("&").every((pair) => {
+    if (/^[A-Za-z0-9_.-]+=[A-Za-z0-9_.-]*$/.test(pair)) return true;
+    if (!commitHistory || !pair.startsWith("path=")) return false;
+    return pair.slice("path=".length).split("/").every((part) => part !== "." && /^[A-Za-z0-9_.-]+$/.test(part));
+  });
+}
+
 export function validateReadonlyGhArgs(input: unknown): string[] {
   if (!Array.isArray(input) || input.length < 1 || input.length > 40 || !input.every((v) => typeof v === "string")) {
     return reject("args must be an array of 1 to 40 strings");
@@ -75,11 +84,12 @@ export function validateReadonlyGhArgs(input: unknown): string[] {
     if (!endpoint || endpoint.length > 1024 || endpoint.startsWith("/") || /[%#\\\s]/.test(endpoint) || endpoint.includes("..") || endpoint.includes("//")) {
       return reject("endpoint must be a safe relative REST path");
     }
-    const path = endpoint.split("?", 1)[0];
+    const queryStart = endpoint.indexOf("?");
+    const path = queryStart < 0 ? endpoint : endpoint.slice(0, queryStart);
     if (!/^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(path)) {
       return reject("only explicit repository REST endpoints are allowed (GraphQL is disabled)");
     }
-    if (endpoint.includes("?") && !/^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*(?:\?[A-Za-z0-9_.-]+=[A-Za-z0-9_.-]*(?:&[A-Za-z0-9_.-]+=[A-Za-z0-9_.-]*)*)?$/.test(endpoint)) {
+    if (queryStart >= 0 && !safeRestQuery(path, endpoint.slice(queryStart + 1))) {
       return reject("query string contains unsupported characters");
     }
     return method ? args : ["api", "--method", "GET", ...args.slice(1)];
@@ -238,7 +248,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "gh_readonly",
     label: "GitHub (read-only)",
-    description: "Run a strictly allowlisted, read-only `gh` command using an argument array (no shell). Supports repository/PR/issue/release/run inspection, search, and explicit `repos/OWNER/REPO/...` REST endpoints. API calls default to GET; only GET is allowed. For repo view, pass OWNER/REPO as a positional argument; for PR/issue/release/run commands, supply --repo OWNER/REPO. Workflow runs expose metadata only; log download flags are blocked to avoid local file writes. Writes, auth/config, clone/download, local file I/O, browser, GraphQL, arbitrary flags, and watch mode are blocked. Output is capped at 32 KiB/500 lines; requests time out after 30 seconds.",
+    description: "Run a strictly allowlisted, read-only `gh` command using an argument array (no shell). Supports repository/PR/issue/release/run inspection, search, and explicit `repos/OWNER/REPO/...` REST endpoints. API calls default to GET; only GET is allowed. Commit history accepts nested paths in the `path` query parameter. For repo view, pass OWNER/REPO as a positional argument; for PR/issue/release/run commands, supply --repo OWNER/REPO. Workflow runs expose metadata only; log download flags are blocked to avoid local file writes. Writes, auth/config, clone/download, local file I/O, browser, GraphQL, arbitrary flags, and watch mode are blocked. Output is capped at 32 KiB/500 lines; requests time out after 30 seconds.",
     parameters: Args,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     async execute(_toolCallId, params, signal) {

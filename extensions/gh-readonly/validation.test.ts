@@ -28,4 +28,24 @@ describe("gh_readonly arguments", () => {
       ["api", contents, "repos/owner/other"],
     ]) assert.throws(() => validateReadonlyGhArgs(args), /gh_readonly rejected arguments:/, args.join(" "));
   });
+
+  it("accepts a bounded commit history query for a nested file", () => {
+    const endpoint = "repos/owner/repo/commits?path=docs/guide/README.md&per_page=10&page=2";
+    const args = ["api", "--method", "GET", endpoint];
+    assert.deepEqual(validateReadonlyGhArgs(args), args);
+  });
+
+  it("keeps the slash exception scoped to safe relative paths on the commits collection", () => {
+    for (const endpoint of [
+      "repos/owner/repo/commits?path=/docs/README.md",
+      "repos/owner/repo/commits?path=docs//README.md",
+      "repos/owner/repo/commits?path=docs/./README.md",
+      "repos/owner/repo/commits?path=docs/../README.md",
+      "repos/owner/repo/commits?path=docs%2FREADME.md",
+      "repos/owner/repo/commits?path=docs\\README.md",
+      "repos/owner/repo/commits?path=docs/README.md&sha=feature/topic",
+      "repos/owner/repo/commits/main?path=docs/README.md",
+      contents + "?path=docs/README.md",
+    ]) assert.throws(() => validateReadonlyGhArgs(["api", endpoint]), /gh_readonly rejected arguments:/, endpoint);
+  });
 });
