@@ -4,6 +4,7 @@ How the extensions handle tool output, show usage, and connect Pi to Claude Code
 
 ## gh-readonly
 
+- The wrapper supplies `--method GET` after validating the endpoint and flags. This removes a redundant argument without relying on `gh` to pick the HTTP method.
 - Output is redacted before it is clipped to the display limits. Clipping first could cut a token in half at the boundary and leave a fragment the redaction patterns no longer match.
 - Once a stop (timeout, cancellation, capture overflow) has begun, the child's `error` event is ignored. A failed kill must not settle the call early and clear the SIGKILL and settle timers; those timers guarantee the call finishes even if the process or an inherited pipe never closes.
 

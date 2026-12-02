@@ -72,7 +72,6 @@ export function validateReadonlyGhArgs(input: unknown): string[] {
       } else if (endpoint === undefined) endpoint = args[i];
       else return reject("only one REST endpoint is allowed");
     }
-    if (!method) return reject("REST API requests require explicit --method GET");
     if (!endpoint || endpoint.length > 1024 || endpoint.startsWith("/") || /[%#\\\s]/.test(endpoint) || endpoint.includes("..") || endpoint.includes("//")) {
       return reject("endpoint must be a safe relative REST path");
     }
@@ -83,7 +82,7 @@ export function validateReadonlyGhArgs(input: unknown): string[] {
     if (endpoint.includes("?") && !/^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*(?:\?[A-Za-z0-9_.-]+=[A-Za-z0-9_.-]*(?:&[A-Za-z0-9_.-]+=[A-Za-z0-9_.-]*)*)?$/.test(endpoint)) {
       return reject("query string contains unsupported characters");
     }
-    return args;
+    return method ? args : ["api", "--method", "GET", ...args.slice(1)];
   }
 
   const key = args.slice(0, 2).join(" ");
@@ -239,7 +238,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "gh_readonly",
     label: "GitHub (read-only)",
-    description: "Run a strictly allowlisted, read-only `gh` command using an argument array (no shell). Supports repository/PR/issue/release/run inspection, search, and explicit repository REST GET endpoints. For repo view, pass OWNER/REPO as a positional argument; for PR/issue/release/run commands, supply --repo OWNER/REPO. Workflow runs expose metadata only; log download flags are blocked to avoid local file writes. Writes, auth/config, clone/download, local file I/O, browser, GraphQL, arbitrary flags, and watch mode are blocked. Output is capped at 32 KiB/500 lines; requests time out after 30 seconds.",
+    description: "Run a strictly allowlisted, read-only `gh` command using an argument array (no shell). Supports repository/PR/issue/release/run inspection, search, and explicit `repos/OWNER/REPO/...` REST endpoints. API calls default to GET; only GET is allowed. For repo view, pass OWNER/REPO as a positional argument; for PR/issue/release/run commands, supply --repo OWNER/REPO. Workflow runs expose metadata only; log download flags are blocked to avoid local file writes. Writes, auth/config, clone/download, local file I/O, browser, GraphQL, arbitrary flags, and watch mode are blocked. Output is capped at 32 KiB/500 lines; requests time out after 30 seconds.",
     parameters: Args,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     async execute(_toolCallId, params, signal) {

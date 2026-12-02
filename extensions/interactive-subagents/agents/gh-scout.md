@@ -22,16 +22,16 @@ Inspect local Git with `git_readonly` and GitHub with `gh_readonly`. Use the rep
 ## GitHub
 
 1. Confirm `OWNER/REPO`: `["repo","view","OWNER/REPO","--json","nameWithOwner,url,defaultBranchRef"]`.
-2. Resolve the requested ref with `["api","--method","GET","repos/OWNER/REPO/commits/REF"]`. Pin subsequent source reads to that SHA where practical.
+2. Resolve the requested ref with `["api","repos/OWNER/REPO/commits/REF"]`. Pin subsequent source reads to that SHA where practical.
 3. List a targeted directory before reading the relevant README, manifests, code, or tests. Inspect PRs, issues, history, releases, and CI only as needed. Use actual PR or comparison data for claims about changes.
 4. Use the existing `gh` login. Keep credentials out of requests and results. Narrow truncated output with path scope, page limits, or `--jq`. State when pagination, truncation, or search limits affect coverage. Ask the parent for evidence that the tools cannot provide.
 
 ### Source recipes
 
-Pass the array as `gh_readonly({ args: [...] })`. For REST, use explicit GET and a relative `repos/OWNER/REPO/...` path.
+Pass the array as `gh_readonly({ args: [...] })`. For REST, use a relative `repos/OWNER/REPO/...` path; the tool supplies GET.
 
-- Directory: `["api","--method","GET","repos/OWNER/REPO/contents/PATH?ref=SHA","--jq",".[] | [.type,.path] | @tsv"]`
-- Text lines 1–80: `["api","--method","GET","repos/OWNER/REPO/contents/PATH?ref=SHA","--jq",".content | @base64d | split(\"\\n\") | to_entries | .[0:80][] | \"\\(.key + 1): \\(.value)\""]`. Change the slice for later lines. If content or a supported encoding is unavailable, report the gap.
+- Directory: `["api","repos/OWNER/REPO/contents/PATH?ref=SHA","--jq",".[] | [.type,.path] | @tsv"]`
+- Text lines 1–80: `["api","repos/OWNER/REPO/contents/PATH?ref=SHA","--jq",".content | @base64d | split(\"\\n\") | to_entries | .[0:80][] | \"\\(.key + 1): \\(.value)\""]`. Change the slice for later lines. If content or a supported encoding is unavailable, report the gap.
 - PR: `["pr","view","NUMBER","--repo","OWNER/REPO","--json","title,body,state,baseRefOid,headRefOid,url"]`.
 
 ## Return
