@@ -14,7 +14,7 @@ How a subagent gets its configuration, runs in Herdr, and delivers a result. For
 
 - Restriction is default-deny: `--no-extensions`, a `--tools` allowlist, and one `-e` per extension that backs an allowed tool. A `null` allowlist means the spawn is deliberately unrestricted (for example, a fork clone).
 - The `subagent_agents` frontmatter field grants the spawning tools, not the `tools` list. The child enforces it through `PI_SUBAGENT_ALLOWED`.
-- Pi 0.70 and later apply `--tools` to extension tools too, so the child-control tools (`ask_question`, `self_compact`) are always added to the allowlist. Without them a resumed or user-touched child could not ask a question.
+- The allowlist includes the child controls (`ask_question`, `self_compact`). For profiles that grant `codemode`, the launcher loads `tools/codemode.ts` with the same `--tools` selection as direct calls. It uses Pi's Codemode factory with `models: false`. Restricted launches do not load the built-in MCP extension. The tool grants are not an OS sandbox.
 - Restricted children have extension discovery turned off, and role-local agent directories do not inherit global extensions. The Herdr reporter and the footer are therefore loaded explicitly.
 - Every depth uses a strict whitelist: a restricted child may spawn only its pinned agents, and a top-level session may spawn only what `subagents_list` shows. The one exception is a top-level `fork: true` clone, which has no role and inherits the caller's toolset. Without this check, a missing or unknown `agent` would launch an unrestricted child. An agent may not spawn itself.
 - At spawn time, the fully resolved sandbox is written to `<sessionFile>.loadout.json`. Resume replays that snapshot instead of re-reading the agent file, so edits to the profile do not change a resumed run. If the snapshot is missing, resume refuses rather than relaunching unrestricted.
@@ -115,6 +115,10 @@ How a subagent gets its configuration, runs in Herdr, and delivers a result. For
 - A watching spawner clears `running` when the process exits, so its flag outranks an activity file, which can lag shutdown. Without a watching spawner, a child whose own activity says `done` has finished. A row kept visible only by a stale flag does not vouch for its children's flags.
 - A child is interactive when its profile sets `interactive: true`, or, if the field is absent, when it does not auto-exit. Interactive children do not wake the parent on stalled or recovered transitions, because the person is working in that pane. The widget still updates.
 - Old display-mode values are still accepted and ignored so existing configs keep loading.
+- A Pi row shows `needs reply` while the child's activity is `waiting` and its last tool, or last event, is `ask_question`. The tool returns before the turn ends, so later events replace `latestEvent` but not `toolName`. A new agent run clears `toolName`, because the reply starts one.
+- `no status update` (kind `stalled`) means the activity record has been missing, unreadable, or unchanged for `SNAPSHOT_STALLED_AFTER_MS`. It says nothing about whether the child is hung.
+- Claude Code rows use only what the exit watcher already fetches. `getRunningSurface` passes on `hc`'s `status.state` (`working`, `idle`, `blocked`) when the terminal reports one, and `pollForExit` hands it to `onTick`. No status, an unknown state, legacy Herdr, or a failed lookup becomes `unavailable` for that tick, so a stale `working` or `blocked` never lingers. None of these count as an exit; that still takes an exit sidecar, a stop sentinel, or Herdr reporting the agent gone.
+- A Claude row shows `needs reply` only while `${sentinelFile}.pending` holds a UUID. The MCP `ask_question` bridge writes it and the `UserPromptSubmit` hook removes it when the reply arrives. The watcher only reads it. `blocked on a dialog` outranks `needs reply`, because a permission dialog must be cleared first. Herdr's own pane is the way to see more; the widget adds no viewer.
 
 ## Widget
 
@@ -122,7 +126,8 @@ How a subagent gets its configuration, runs in Herdr, and delivers a result. For
 - Text from agents is sanitized before styling: no escape sequences, control characters, or line breaks. A profile icon is drawn only if it is one safe glyph, no wider than two columns, that the icon set can draw (Nerd Font private-use glyphs need `nerd`, and `ascii` draws only printable ASCII).
 - The Nerd Font status glyphs (circle slices, pause-circle, close-circle) follow pi-subagent-manager (MIT); see `THIRD-PARTY-NOTICES.md`.
 - A finished ancestor is shown only when a live descendant sits below it.
-- Space is allocated in this order: lifecycle state and a short name first, then tree connector, glyph, indentation, and the full badge. Elapsed time, tokens, and cost come next, and activity fills what remains, so it is dropped first. The decorative profile icon never takes columns from the name or a metric.
+- A row's label is the activity, or the state's default label when there is none. Active and running rows have no default label, because the spinner already says so; a finished row has none either.
+- Space is allocated in this order: a short name and up to 24 columns of label first, then tree connector, glyph, indentation, and the full badge. Elapsed time, tokens, and cost come next, and a longer label fills what remains. Metrics are dropped before the name or label. On the narrowest panes the label is cut before the name drops below six columns. The decorative profile icon never takes columns from the name or a metric.
 - One blank line below a non-empty widget keeps it clear of Pi's input separator.
 
 ## Reload and multiple sessions

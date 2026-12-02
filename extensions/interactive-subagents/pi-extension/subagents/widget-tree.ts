@@ -14,11 +14,10 @@ import {
   observeStatus,
   type StatusIconSet,
   type StatusObservation,
-  type SubagentStatusKind,
   type SubagentStatusState,
 } from "./status.ts";
 import { readRunUsage, type RunUsageSnapshot } from "./usage.ts";
-import { displayableProfileIcon, type WidgetRow } from "./widget.ts";
+import { displayableProfileIcon, type WidgetRow, type WidgetStatusKind } from "./widget.ts";
 
 export const DEFAULT_PROFILE_ICONS: Readonly<Record<string, string>> = {
   worker: "\u{F0AD}",
@@ -73,20 +72,32 @@ export function statusObservationFromActivity(read: ActivityReadResult): StatusO
     waitingSince: activity.waitingSince,
     latestEvent: activity.latestEvent,
     activityLabel: activityLabel(activity),
+    // ask_question returns before the turn ends, so its tool name outlasts the ask_question event itself.
+    questionPending: activity.phase === "waiting" &&
+      (activity.latestEvent === "ask_question" || activity.toolName === "ask_question"),
   };
+}
+
+function claudeRowFields(state: SubagentStatusState): { kind: WidgetStatusKind; activity: string | null } {
+  if (state.herdrStatus === "blocked") return { kind: "attention", activity: "blocked on a dialog" };
+  if (state.questionPending) return { kind: "attention", activity: "needs reply" };
+  if (state.herdrStatus === "working") return { kind: "active", activity: "working" };
+  if (state.herdrStatus === "idle") return { kind: "waiting", activity: "idle" };
+  if (state.herdrStatus === "unavailable") return { kind: "running", activity: "status unavailable" };
+  return { kind: "running", activity: null };
 }
 
 export function statusRowFields(
   state: SubagentStatusState,
   now: number,
   statusEnabled: boolean,
-): { kind: SubagentStatusKind; activity: string | null } {
+): { kind: WidgetStatusKind; activity: string | null } {
   if (!statusEnabled) return { kind: "running", activity: null };
+  if (state.source === "claude") return claudeRowFields(state);
   const snapshot = classifyStatus(state, now);
-  const activity = snapshot.kind === "active"
-    ? snapshot.activityLabel ?? snapshot.activeScope
-    : snapshot.statusLabel;
-  return { kind: snapshot.kind, activity };
+  if (snapshot.kind === "active") return { kind: "active", activity: snapshot.activityLabel ?? snapshot.activeScope };
+  if (snapshot.kind === "waiting" && state.questionPending) return { kind: "attention", activity: "needs reply" };
+  return { kind: snapshot.kind, activity: snapshot.statusLabel };
 }
 
 export function formatElapsedClock(startTime: number | undefined, now: number): string {

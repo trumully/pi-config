@@ -26,7 +26,7 @@ WIDGET_SEED=<seed> WIDGET_CASE=<index> node --test extensions/interactive-subage
 
 The input alphabets are chosen so output checks can attribute characters:
 
-- Generated text has no `.`, `…`, `[`, `]` or `$`. Any of those in a row came from the widget: its `...` cut marker, state label or cost.
+- Generated text has no `.`, `…`, `[`, `]` or `$`. A `...` or `$` in a row came from the widget's cut marker or cost, and a bracketed state label must never appear.
 - `\x1b[0m` is left out of the control sequences. The widget's own width guard emits it, so finding it says nothing about input leaking through.
 - Bidi format controls go only into the tree prefix and the icon, which drop them.
 - With a styling theme, every escape in a row must come from the theme, so the text passed to the theme must contain none.

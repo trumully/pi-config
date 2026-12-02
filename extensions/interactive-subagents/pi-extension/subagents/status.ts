@@ -10,6 +10,7 @@ export type SubagentStatusSource = "pi" | "claude";
 export type SubagentStatusTransition = "stalled" | "recovered" | null;
 export type StatusSnapshotState = "unseen" | "present" | "missing" | "invalid" | "wrong-id";
 export type StatusActivityPhase = "starting" | "active" | "waiting" | "done";
+export type ClaudeHerdrStatus = "working" | "idle" | "blocked" | "unavailable";
 
 export interface StatusConfig {
   enabled: boolean;
@@ -33,6 +34,7 @@ export type StatusObservation =
       waitingSince?: number;
       latestEvent?: string;
       activityLabel?: string;
+      questionPending?: boolean;
     }
   | {
       snapshot: "missing" | "invalid" | "wrong-id";
@@ -54,6 +56,10 @@ export interface SubagentStatusState {
   phase: StatusActivityPhase | null;
   latestEvent: string | null;
   activityLabel: string | null;
+  /** The child's own evidence that its question is still unanswered (Pi activity record or Claude .pending marker). */
+  questionPending?: boolean;
+  /** Claude only: status from the exit watcher's Herdr lookup; undefined until the first lookup. */
+  herdrStatus?: ClaudeHerdrStatus;
   snapshotState: StatusSnapshotState;
   snapshotProblemSinceMs: number | null;
   snapshotError: string | null;
@@ -266,12 +272,22 @@ function acceptActivity(
     phase,
     latestEvent: observation.latestEvent ?? null,
     activityLabel: observation.activityLabel ?? null,
+    questionPending: observation.questionPending === true,
     snapshotState: "present",
     snapshotProblemSinceMs: null,
     snapshotError: null,
     localOverrideAtMs: null,
     localOverrideSequence: null,
   };
+}
+
+export function observeClaudeStatus(
+  state: SubagentStatusState,
+  herdrStatus: ClaudeHerdrStatus,
+  questionPending: boolean,
+): SubagentStatusState {
+  if (state.source !== "claude") return state;
+  return { ...state, herdrStatus, questionPending };
 }
 
 export type LocalStatusAction = "interrupt" | "steer";
@@ -303,6 +319,7 @@ function applyLocalOverride(
     phase: "waiting",
     latestEvent,
     activityLabel,
+    questionPending: false,
     snapshotState: "present",
     snapshotProblemSinceMs: null,
     snapshotError: null,
