@@ -385,7 +385,6 @@ export async function getRunningAgentSurface(
   return { surface: agent.pane_id, ...(typeof agent.tab_id === "string" ? { tabId: agent.tab_id } : {}) };
 }
 
-/** Status from the exit watcher's own lookup; "unavailable" when it reported none or the lookup failed. */
 export interface PollObservation {
   herdrStatus: HerdrAgentStatus | "unavailable";
 }

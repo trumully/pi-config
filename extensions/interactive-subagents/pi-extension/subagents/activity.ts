@@ -371,7 +371,6 @@ export function transitionActivity(
       break;
     case "before_agent_start":
     case "agent_start":
-      // A new run follows the reply to any earlier ask_question, so its tool must not read as unanswered.
       delete next.toolCallId;
       delete next.toolName;
       next.agentActive = true;

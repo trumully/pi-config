@@ -996,7 +996,6 @@ function observeRunningSubagent(running: RunningSubagent, observedAt = Date.now(
 
 const PENDING_QUESTION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** The MCP ask_question bridge writes a UUID marker; Claude's UserPromptSubmit hook removes it when the reply arrives. */
 function claudeQuestionPending(pendingFile: string | undefined): boolean {
   if (!pendingFile) return false;
   try {

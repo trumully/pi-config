@@ -56,9 +56,7 @@ export interface SubagentStatusState {
   phase: StatusActivityPhase | null;
   latestEvent: string | null;
   activityLabel: string | null;
-  /** The child's own evidence that its question is still unanswered (Pi activity record or Claude .pending marker). */
   questionPending?: boolean;
-  /** Claude only: status from the exit watcher's Herdr lookup; undefined until the first lookup. */
   herdrStatus?: ClaudeHerdrStatus;
   snapshotState: StatusSnapshotState;
   snapshotProblemSinceMs: number | null;

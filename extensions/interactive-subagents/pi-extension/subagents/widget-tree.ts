@@ -72,7 +72,6 @@ export function statusObservationFromActivity(read: ActivityReadResult): StatusO
     waitingSince: activity.waitingSince,
     latestEvent: activity.latestEvent,
     activityLabel: activityLabel(activity),
-    // ask_question returns before the turn ends, so its tool name outlasts the ask_question event itself.
     questionPending: activity.phase === "waiting" &&
       (activity.latestEvent === "ask_question" || activity.toolName === "ask_question"),
   };

@@ -23,14 +23,12 @@ export const plainWidgetTheme: WidgetTheme = {
   bold: (text) => text,
 };
 
-/** "attention" means the agent needs a person: an unanswered question or a blocking dialog. */
 export type WidgetStatusKind = SubagentStatusKind | "finished" | "attention";
 
 export interface WidgetRow {
   profile: string | undefined;
   name: string;
   kind: WidgetStatusKind;
-  /** Shown after the name; when blank, the kind's default label is shown instead. */
   activity: string | null;
   elapsed: string;
   usage: RunUsage | null;
