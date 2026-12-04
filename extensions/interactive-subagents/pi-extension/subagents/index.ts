@@ -71,6 +71,7 @@ import {
   readScreen,
   interruptAndPrompt,
   ReplaceTurnError,
+  type PollObservation,
   type ReplaceTurnResult,
 } from "./herdr.ts";
 
@@ -102,6 +103,7 @@ import {
   forceStatusAfterSteer,
   formatStatusAggregate,
   formatTransitionLine,
+  observeClaudeStatus,
   observeStatus,
   loadStatusConfig,
 } from "./status.ts";
@@ -283,6 +285,7 @@ function getToolExtensionPath(tool: string): string | undefined {
       join(extBase, "ast-grep", "index.ts"),
     ),
     safe_bash: join(SUBAGENTS_DIR, "tools", "safe-bash.ts"),
+    codemode: join(SUBAGENTS_DIR, "tools", "codemode.ts"),
     gh_readonly: resolveBundledOrGlobalPath(
       getBundledSiblingPath("gh-readonly/index.ts"),
       join(extBase, "gh-readonly", "index.ts"),
@@ -932,10 +935,6 @@ function applySandboxToParts(
   if (loadout.toolAllowlist) {
     parts.push("--no-extensions");
     parts.push("--tools", loadout.toolAllowlist);
-    if (loadout.toolAllowlist.split(",").includes("codemode")) {
-      parts.push("-e", "builtin:codemode");
-    }
-
     const extPaths = new Set<string>();
     for (const tool of loadout.toolAllowlist.split(",")) {
       const extPath = getToolExtensionPath(tool);
@@ -993,6 +992,26 @@ function observeRunningSubagent(running: RunningSubagent, observedAt = Date.now(
     : { ok: false, reason: read.reason, error: read.error };
   if (read.ok) running.activity = read.activity;
   running.statusState = observeStatus(running.statusState, statusObservationFromActivity(read), observedAt);
+}
+
+const PENDING_QUESTION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function claudeQuestionPending(pendingFile: string | undefined): boolean {
+  if (!pendingFile) return false;
+  try {
+    return PENDING_QUESTION_ID.test(readFileSync(pendingFile, "utf8").trim());
+  } catch {
+    return false;
+  }
+}
+
+function observeClaudeSubagent(running: RunningSubagent, observation: PollObservation): void {
+  if (running.cli !== "claude") return;
+  running.statusState = observeClaudeStatus(
+    running.statusState,
+    observation.herdrStatus,
+    claudeQuestionPending(running.pendingFile),
+  );
 }
 
 const reservedNames = new Set<string>();
@@ -1316,6 +1335,7 @@ export const __test__ = {
   buildPiPromptArgs,
   formatResumeTaskPrompt,
   observeRunningSubagent,
+  observeClaudeSubagent,
   getToolExtensionPath,
   resolveBundledOrGlobalPath,
   getBundledSiblingPath,
@@ -2030,7 +2050,8 @@ async function watchSubagent(
             return read.ok && read.activity.phase === "done";
           }
         : undefined,
-      onTick() {
+      onTick(_elapsed, observation) {
+        observeClaudeSubagent(running, observation);
         observeRunningSubagent(running);
         deliverPendingQuestion(running);
       },

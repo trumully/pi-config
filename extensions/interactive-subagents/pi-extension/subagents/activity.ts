@@ -371,6 +371,8 @@ export function transitionActivity(
       break;
     case "before_agent_start":
     case "agent_start":
+      delete next.toolCallId;
+      delete next.toolName;
       next.agentActive = true;
       activate(next, "agent", now);
       break;

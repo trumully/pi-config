@@ -67,8 +67,8 @@ describe("profile badge", () => {
 
   it("drops the decorative icon before elapsed time, tokens or cost", () => {
     const nested = row({ name: "Impl", activity: null, profileIcon: "⚙", treePrefix: "├─ " });
-    assert.equal(plain([nested], 46)[0], "├─  ⠋ worker  Impl [active]  01:36  ↑12k ↓6.8k");
-    assert.match(plain([nested], 60)[0], /^├─  ⠋ ⚙ worker  Impl \[active\] +01:36  ↑12k ↓6\.8k  \$0\.1230$/);
+    assert.equal(plain([nested], 46)[0], "├─  ⠋ worker  Impl  01:36  ↑12k ↓6.8k  $0.1230");
+    assert.match(plain([nested], 60)[0], /^├─  ⠋ ⚙ worker  Impl +01:36  ↑12k ↓6\.8k  \$0\.1230$/);
     assert.equal(displayableProfileIcon("👩\u200D💻", "unicode"), "👩\u200D💻");
   });
 });
@@ -112,7 +112,7 @@ describe("in-progress spinner", () => {
   });
 });
 
-describe("activity in place of the active label", () => {
+describe("status label", () => {
   const metrics = "01:36  ↑12k ↓6.8k  $0.1230";
 
   it("shows an active agent's activity right after its name, with the same metrics", () => {
@@ -127,22 +127,53 @@ describe("activity in place of the active label", () => {
     assert.equal(plain([long], 80)[0], ` ⠋ worker  WorkerName · editing a very long file ...  ${metrics}`);
   });
 
-  it("keeps the active label when there is no visible activity", () => {
-    for (const activity of [null, "", "   ", "\n\t ", "\x1b[31m\x1b[0m", "\x1b]0;title\x07", "\u200B"]) {
-      const [line] = plain([row({ activity })], 80);
-      assert.match(line, /^ ⠋ worker  WorkerName \[active\] +01:36  ↑12k ↓6\.8k  \$0\.1230$/, JSON.stringify(activity));
+  it("shows only the spinner and name for active and running agents with no visible activity", () => {
+    for (const kind of ["active", "running"]) {
+      for (const activity of [null, "", "   ", "\n\t ", "\x1b[31m\x1b[0m", "\x1b]0;title\x07","\u200B"]) {
+        const [line] = plain([row({ kind, activity })], 80);
+        assert.match(line, /^ ⠋ worker  WorkerName +01:36  ↑12k ↓6\.8k  \$0\.1230$/, `${kind} ${JSON.stringify(activity)}`);
+      }
     }
   });
 
-  it("keeps the active label when the activity does not fit", () => {
-    assert.equal(plain([row()], 40)[0], " ⠋ worker  WorkerName [active]     01:36");
-    assert.equal(plain([row()], 26)[0], " ⠋ worker  Wor... [active]");
+  it("names every other state in plain words, without brackets, when there is no activity", () => {
+    const expected: Record<string, string> = {
+      starting: " ⠋ worker  WorkerName · starting",
+      waiting: " ○ worker  WorkerName · waiting",
+      stalled: " ⟳ worker  WorkerName · no status update",
+      attention: " ? worker  WorkerName · needs reply",
+      finished: " ✓ worker  WorkerName",
+    };
+    for (const [kind, start] of Object.entries(expected)) {
+      const [line] = plain([row({ kind, activity: null })], 100);
+      assert.ok(line.startsWith(`${start}  `) && line.endsWith("  01:36  ↑12k ↓6.8k  $0.1230"), `${kind}: ${JSON.stringify(line)}`);
+      assert.ok(!line.includes("[") && !line.includes("]"), kind);
+    }
   });
 
-  it("keeps every other state's label beside its activity", () => {
-    for (const kind of ["running", "starting", "waiting", "stalled", "finished"]) {
+  it("keeps the activity ahead of metrics when the pane is narrow", () => {
+    assert.equal(plain([row()], 40)[0], " ⠋ worker  WorkerName · reading files");
+    assert.equal(plain([row()], 26)[0], "⠋ Worke... · reading files");
+    assert.equal(plain([row()], 22)[0], "Wor... · reading files");
+  });
+
+  it("keeps the name and needs reply ahead of metrics, in the warning color", () => {
+    const attention = row({ kind: "attention", activity: null });
+    assert.equal(plain([attention], 60)[0], " ? worker  WorkerName · needs reply        01:36  ↑12k ↓6.8k");
+    assert.equal(plain([attention], 40)[0], " ? worker  WorkerName · needs reply");
+    assert.equal(plain([attention], 24)[0], "? Worke... · needs reply");
+    assert.equal(plain([attention], 20)[0], "Wor... · needs reply");
+    assert.equal(plain([attention], 60, "ascii")[0], " ? worker  WorkerName - needs reply   01:36  in 12k out 6.8k");
+    const theme = ansiTheme();
+    plain([attention], 60, "unicode", theme);
+    assert.ok(theme.calls.some((call) => call.method === "fg" && call.color === "warning" && call.text === "needs reply"));
+    assert.equal(theme.calls.find((call) => call.method === "style")?.text, " ? worker ");
+  });
+
+  it("lets a supplied activity stand in for the state's default label", () => {
+    for (const kind of ["running", "starting", "waiting", "stalled", "finished", "attention"]) {
       const [line] = plain([row({ kind })], 100);
-      assert.match(line, new RegExp(`^ \\S worker  WorkerName \\[${kind}\\] · reading files +01:36  ↑12k ↓6\\.8k  \\$0\\.1230$`), kind);
+      assert.match(line, new RegExp(`^ \\S worker  WorkerName · reading files +01:36  ↑12k ↓6\\.8k  \\$0\\.1230$`), kind);
     }
   });
 });
@@ -163,25 +194,27 @@ describe("nested agent rows", () => {
     ], 100, "unicode", theme);
     assert.match(root, /^ ⠋ worker  WorkerName · reading files +01:36  ↑12k ↓6\.8k  \$0\.1230$/);
     assert.match(child, /^├─  ⠋ worker  Child · reading files +01:36  ↑12k ↓6\.8k  \$0\.1230$/);
-    assert.match(grandchild, /^│  └─  ○ worker  Grandchild \[waiting\] · reading files +01:36  ↑12k ↓6\.8k  \$0\.1230$/);
+    assert.match(grandchild, /^│  └─  ○ worker  Grandchild · reading files +01:36  ↑12k ↓6\.8k  \$0\.1230$/);
     assert.ok(theme.calls.every((call) => !/[├└│]/.test(call.text) || call.method === "fg"), "tree prefix is outside the badge");
   });
 
   it("gives up indentation, glyph, badge and icon before the name and state", () => {
-    const nested = row({ profile: "researcher", profileIcon: "⚙", name: "Grandchild", kind: "waiting", treePrefix: "│  └─ " });
+    const nested = row({
+      profile: "researcher", profileIcon: "⚙", name: "Grandchild", kind: "waiting", activity: null, treePrefix: "│  └─ ",
+    });
     const at = (width: number, icons = "unicode") => plain([nested], width, icons)[0];
     for (let width = 16; width <= 62; width++) {
       const line = at(width);
-      assert.match(line, /(\S{6,}) \[waiting\]/u, `width ${width}: ${JSON.stringify(line)}`);
+      assert.match(line, /(\S{6,}) · waiting/u, `width ${width}: ${JSON.stringify(line)}`);
       if (width >= 19) assert.match(line, /^(│  )?└─ /, `width ${width}: ${JSON.stringify(line)}`);
     }
-    assert.equal(at(16), "Gra... [waiting]");
-    assert.equal(at(19), "└─ Gra... [waiting]");
-    assert.equal(at(21), "└─ ○ Gra... [waiting]");
-    assert.equal(at(24), "│  └─ ○ Gra... [waiting]");
-    assert.equal(at(42), "│  └─  ○ researcher  Grandchild [waiting]");
-    assert.equal(at(43), "│  └─  ○ ⚙ researcher  Grandchild [waiting]");
-    assert.equal(plain([{ ...nested, treePrefix: "|  `- " }], 21, "ascii")[0], "`- o Gra... [waiting]");
+    assert.equal(at(16), "Gra... · waiting");
+    assert.equal(at(19), "└─ Gra... · waiting");
+    assert.equal(at(21), "└─ ○ Gra... · waiting");
+    assert.equal(at(24), "│  └─ ○ Gra... · waiting");
+    assert.equal(at(42), "│  └─  ○ researcher  Grandchild · waiting");
+    assert.equal(at(43), "│  └─  ○ ⚙ researcher  Grandchild · waiting");
+    assert.equal(plain([{ ...nested, treePrefix: "|  `- " }], 21, "ascii")[0], "`- o Gra... - waiting");
   });
 
   it("turns tree-prefix whitespace into spaces and drops its controls", () => {
@@ -202,13 +235,12 @@ describe("nested agent rows", () => {
     const child = row({ name: "Child", treePrefix: "└─ " });
     const theme = ansiTheme();
     const [ancestor, live] = plain([finished, child], 80, "unicode", theme);
-    assert.equal(ancestor, " ✓ worker  WorkerName [finished]");
+    assert.equal(ancestor, " ✓ worker  WorkerName");
     assert.match(live, /^└─  ⠋ worker  Child · reading files +01:36  ↑12k ↓6\.8k  \$0\.1230$/);
-    assert.ok(theme.calls.some((call) => call.method === "fg" && call.color === "muted" && call.text === "[finished]"));
-    assert.equal(plain([finished], 60, "ascii")[0], " - worker  WorkerName [finished]");
+    assert.equal(plain([finished], 60, "ascii")[0], " - worker  WorkerName");
     for (const now of [0, 180, 360]) {
       const nerd = renderCompactWidgetRows([finished], 60, plainTheme, "nerd", now)[0];
-      assert.equal(nerd, ` ${String.fromCodePoint(0xF05E0)} worker  WorkerName [finished]`);
+      assert.equal(nerd, ` ${String.fromCodePoint(0xF05E0)} worker  WorkerName`);
     }
   });
 });
@@ -240,7 +272,7 @@ describe("generated rows", () => {
     "⚙", "@", "🤖", "👩\u200D💻", "\u{F06A9}", "ab", "⚙⚙", " ", "", "́",
     "\x1b[31mX", "\x1b]0;pwned\x07", "a\nb", "\t", "\u202E", "\u200D",
   ];
-  const KINDS = ["active", "running", "starting", "waiting", "stalled", "finished"] as const;
+  const KINDS = ["active", "running", "starting", "waiting", "stalled", "attention", "finished"] as const;
   const ICON_SETS = ["unicode", "nerd", "ascii"] as const;
   const CUT = /\.\.\./;
   const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
@@ -370,16 +402,21 @@ describe("generated rows", () => {
     }
   });
 
-  it("always shows the state, and never a price for unknown cost", () => {
+  it("always shows a state's default label when there is no activity, and never a price for unknown cost", () => {
+    const labels: Record<string, string> = {
+      starting: "starting", waiting: "waiting", stalled: "no status update", attention: "needs reply",
+    };
     forEachCase(({ rows, width, icons, now }) => {
       renderCompactWidgetRows(rows, width, plainTheme, icons, now).forEach((raw, i) => {
         const line = stripTerminalSequences(raw);
-        const label = `[${rows[i].kind}]`;
-        if (width < label.length) {
-          assert.ok(line.startsWith("[") && visibleWidth(line) === width, `${label} at ${width}: ${JSON.stringify(line)}`);
-        } else if (rows[i].kind !== "active" || !hasVisibleText(rows[i].activity)) {
-          assert.ok(line.includes(label), `${label} missing: ${JSON.stringify(line)}`);
+        const label = labels[rows[i].kind];
+        if (label && !hasVisibleText(rows[i].activity)) {
+          const kept = line.includes(label) || (width < 8
+            ? line.startsWith(label.slice(0, 1)) && visibleWidth(line) === width
+            : line.includes(label.slice(0, 5)) && line.endsWith("..."));
+          assert.ok(kept, `${label} at ${width}: ${JSON.stringify(line)}`);
         }
+        assert.ok(!/\[(active|running|starting|waiting|stalled|finished)\]/.test(line), JSON.stringify(line));
         if (rows[i].usage?.cost == null) assert.doesNotMatch(line, /\$/, JSON.stringify(line));
       });
     });

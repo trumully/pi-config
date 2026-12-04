@@ -3,9 +3,16 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { getSubagentActivityFile } from "../pi-extension/subagents/activity.ts";
+import { createSubagentActivityRecorder, getSubagentActivityFile, readSubagentActivityFile } from "../pi-extension/subagents/activity.ts";
 import { writeClaudeUsageSidecar } from "../pi-extension/subagents/claude-usage.ts";
-import { parseStatusConfig, SNAPSHOT_STALLED_AFTER_MS } from "../pi-extension/subagents/status.ts";
+import {
+  type ClaudeHerdrStatus,
+  createStatusState,
+  observeClaudeStatus,
+  observeStatus,
+  parseStatusConfig,
+  SNAPSHOT_STALLED_AFTER_MS,
+} from "../pi-extension/subagents/status.ts";
 import type { WidgetRow } from "../pi-extension/subagents/widget.ts";
 import {
   buildTreePrefix,
@@ -13,6 +20,8 @@ import {
   MAX_TREE_DEPTH,
   parseProfileIcon,
   resolveProfileIcon,
+  statusObservationFromActivity,
+  statusRowFields,
   SubagentTreeCollector,
   TREE_USAGE_REFRESH_MS,
 } from "../pi-extension/subagents/widget-tree.ts";
@@ -99,6 +108,87 @@ function entry(params: {
     },
   };
 }
+
+describe("status row evidence", () => {
+  function piRecorder() {
+    const directory = mkdtempSync(join(tmpdir(), "subagent-status-evidence-"));
+    const file = join(directory, "activity.json");
+    let clock = 1_000;
+    const recorder = createSubagentActivityRecorder({ runningChildId: "run-1", activityFile: file, now: () => clock });
+    let state = createStatusState({ source: "pi", startTimeMs: 0 });
+    const row = () => {
+      clock += 1_000;
+      state = observeStatus(state, statusObservationFromActivity(readSubagentActivityFile(file, "run-1")), clock);
+      return statusRowFields(state, clock, true);
+    };
+    return { recorder, row, cleanup: () => rmSync(directory, { recursive: true, force: true }) };
+  }
+
+  it("shows the Pi tool in use, then needs reply only until the reply starts a new run", () => {
+    const { recorder, row, cleanup } = piRecorder();
+    try {
+      recorder.sessionStart();
+      assert.deepEqual(row(), { kind: "starting", activity: null });
+      recorder.agentStart();
+      recorder.toolExecutionStart("t1", "read");
+      assert.deepEqual(row(), { kind: "active", activity: "read" });
+      recorder.toolExecutionEnd("t1", "read");
+      recorder.agentEndWaiting();
+      assert.deepEqual(row(), { kind: "waiting", activity: null });
+
+      recorder.input();
+      recorder.agentStart();
+      recorder.toolExecutionStart("t2", "ask_question");
+      recorder.askQuestion();
+      assert.deepEqual(row(), { kind: "attention", activity: "needs reply" });
+      recorder.toolResult("t2", "ask_question");
+      recorder.toolExecutionEnd("t2", "ask_question");
+      recorder.turnEnd(1);
+      recorder.agentEndWaiting();
+      assert.deepEqual(row(), { kind: "attention", activity: "needs reply" });
+
+      recorder.input();
+      recorder.beforeAgentStart();
+      recorder.agentStart();
+      assert.equal(row().kind, "active");
+      recorder.agentEndWaiting();
+      assert.deepEqual(row(), { kind: "waiting", activity: null });
+    } finally { cleanup(); }
+  });
+
+  it("shows a Pi agent whose activity record stops updating as no status update, not as finished", () => {
+    let state = createStatusState({ source: "pi", startTimeMs: 0 });
+    state = observeStatus(state, { snapshot: "missing" }, 1_000);
+    assert.equal(statusRowFields(state, 1_000, true).kind, "starting");
+    const later = 1_000 + SNAPSHOT_STALLED_AFTER_MS;
+    assert.deepEqual(statusRowFields(state, later, true), { kind: "stalled", activity: null });
+  });
+
+  it("maps Claude's Herdr status and pending question marker to plain labels", () => {
+    const base = createStatusState({ source: "claude", startTimeMs: 0 });
+    const fields = (herdr: ClaudeHerdrStatus, pending: boolean) =>
+      statusRowFields(observeClaudeStatus(base, herdr, pending), 0, true);
+    assert.deepEqual(statusRowFields(base, 0, true), { kind: "running", activity: null });
+    assert.deepEqual(fields("working", false), { kind: "active", activity: "working" });
+    assert.deepEqual(fields("idle", false), { kind: "waiting", activity: "idle" });
+    assert.deepEqual(fields("blocked", false), { kind: "attention", activity: "blocked on a dialog" });
+    assert.deepEqual(fields("idle", true), { kind: "attention", activity: "needs reply" });
+    assert.deepEqual(fields("working", true), { kind: "attention", activity: "needs reply" });
+    assert.deepEqual(fields("blocked", true), { kind: "attention", activity: "blocked on a dialog" });
+    assert.deepEqual(fields("unavailable", false), { kind: "running", activity: "status unavailable" });
+    assert.deepEqual(fields("unavailable", true), { kind: "attention", activity: "needs reply" });
+    assert.deepEqual(statusRowFields(observeClaudeStatus(base, "working", true), 0, false), { kind: "running", activity: null });
+  });
+
+  it("replaces stale Claude status with the latest lookup and leaves Pi state alone", () => {
+    let state = observeClaudeStatus(createStatusState({ source: "claude", startTimeMs: 0 }), "blocked", true);
+    state = observeClaudeStatus(state, "unavailable", false);
+    assert.deepEqual(statusRowFields(state, 0, true), { kind: "running", activity: "status unavailable" });
+    assert.equal(state.currentKind, "running");
+    const pi = createStatusState({ source: "pi", startTimeMs: 0 });
+    assert.equal(observeClaudeStatus(pi, "blocked", true), pi);
+  });
+});
 
 const summary = (rows: WidgetRow[]) => rows.map((row) => `${row.treePrefix}${row.name} ${row.kind}`);
 const listFiles = (dir: string) => readdirSync(dir, { recursive: true }).map(String).sort();
