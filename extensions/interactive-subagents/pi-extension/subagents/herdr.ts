@@ -3,9 +3,9 @@ import { promisify } from "node:util";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { canonicalSessionPath } from "./lifecycle.ts";
-import { herdrCore, isHerdrCoreEnvironment, ReplaceTurnError, type ReplaceTurnResult } from "./herdr-core.ts";
+import { herdrCore, isHerdrCoreEnvironment, ReplaceTurnError, type HerdrAgentStatus, type ReplaceTurnResult } from "./herdr-core.ts";
 
-export { ReplaceTurnError, type ReplaceTurnResult } from "./herdr-core.ts";
+export { ReplaceTurnError, type HerdrAgentStatus, type ReplaceTurnResult } from "./herdr-core.ts";
 
 const execFileAsync = promisify(execFile);
 const MAX_BUFFER = 10 * 1024 * 1024;
@@ -361,7 +361,7 @@ export async function isAgentRunning(surface: string): Promise<boolean> {
 
 export async function getRunningAgentSurface(
   target: string, fallback?: { surface: string; sessionFile: string },
-): Promise<{ surface: string; tabId?: string } | null> {
+): Promise<{ surface: string; tabId?: string; status?: HerdrAgentStatus } | null> {
   requireHerdr();
   if (isHerdrCoreEnvironment()) return herdrCore.getRunningSurface(target, fallback);
   let stdout: string;
@@ -383,6 +383,10 @@ export async function getRunningAgentSurface(
   const agent = response.result?.agent;
   if (typeof agent?.pane_id !== "string") throw new Error(`Herdr returned no pane for ${target}`);
   return { surface: agent.pane_id, ...(typeof agent.tab_id === "string" ? { tabId: agent.tab_id } : {}) };
+}
+
+export interface PollObservation {
+  herdrStatus: HerdrAgentStatus | "unavailable";
 }
 
 export interface PollResult {
@@ -479,7 +483,7 @@ export async function pollForExit(
     sessionFile?: string;
     sentinelFile?: string;
     cleanExitConfirmed?: () => boolean;
-    onTick?: (elapsed: number) => void;
+    onTick?: (elapsed: number, observation: PollObservation) => void;
   },
 ): Promise<PollResult> {
   const start = Date.now();
@@ -498,6 +502,7 @@ export async function pollForExit(
 
     let agentRunning = true;
     let moved = false;
+    let herdrStatus: PollObservation["herdrStatus"] = "unavailable";
     try {
       if (options.agentName) {
         const agent = await getRunningAgentSurface(options.agentName,
@@ -505,6 +510,7 @@ export async function pollForExit(
         );
         agentRunning = agent !== null;
         moved = !!agent && agent.surface !== surface;
+        herdrStatus = agent?.status ?? "unavailable";
       } else {
         agentRunning = await isAgentRunning(surface);
       }
@@ -522,7 +528,7 @@ export async function pollForExit(
       }
     }
 
-    options.onTick?.(Math.floor((Date.now() - start) / 1000));
+    options.onTick?.(Math.floor((Date.now() - start) / 1000), { herdrStatus });
     await sleep(options.interval, signal);
   }
 }

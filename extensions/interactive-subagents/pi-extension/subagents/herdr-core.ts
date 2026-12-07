@@ -43,6 +43,19 @@ interface CoreTerminal {
   status?: { state?: string; kind?: string | null; msg?: string } | null;
 }
 
+export type HerdrAgentStatus = "working" | "idle" | "blocked";
+
+export interface RunningSurface {
+  surface: string;
+  status?: HerdrAgentStatus;
+}
+
+function runningSurface(terminal: CoreTerminal): RunningSurface {
+  const state = terminal.reported ? terminal.status?.state : undefined;
+  const status = state === "working" || state === "idle" || state === "blocked" ? state : undefined;
+  return { surface: terminal.name || terminal.address, ...(status ? { status } : {}) };
+}
+
 export type ReplaceTurnFailure =
   | "unsupported" | "not_live" | "blocked" | "exited" | "uncertain" | "send_refused" | "send_uncertain";
 
@@ -260,7 +273,7 @@ export class HerdrCoreBackend {
     return new Set(response.terminals.filter((t) => t.state === "live").map((t) => t.name || t.address));
   }
 
-  async getRunningSurface(target: string, fallback?: { surface: string; sessionFile: string }): Promise<{ surface: string } | null> {
+  async getRunningSurface(target: string, fallback?: { surface: string; sessionFile: string }): Promise<RunningSurface | null> {
     const terminal = await this.get(target);
     if (terminal?.state === "live") {
       if (terminal.labels?.["pi.subagent"] !== target) throw new Error(`Cannot confirm hc run identity ${target}`);
@@ -268,7 +281,7 @@ export class HerdrCoreBackend {
           canonicalSessionPath(terminal.labels["pi.session"]) !== canonicalSessionPath(fallback.sessionFile)) {
         throw new Error(`hc transcript identity mismatch for ${target}`);
       }
-      return { surface: terminal.name || terminal.address };
+      return runningSurface(terminal);
     }
     if (fallback) {
       if (!/^[a-z0-9_-]{1,32}$/.test(fallback.surface)) {
@@ -283,7 +296,7 @@ export class HerdrCoreBackend {
         if (live?.state !== "live") continue;
         const session = live.labels?.["pi.session"];
         if (session && canonicalSessionPath(session) === canonicalSessionPath(fallback.sessionFile)) {
-          return { surface: live.name || live.address };
+          return runningSurface(live);
         }
       }
       if ((await this.get(fallback.surface))?.state === "live") {

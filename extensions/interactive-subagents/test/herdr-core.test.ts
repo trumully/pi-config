@@ -111,6 +111,19 @@ describe("herdr-app core backend", () => {
     assert.deepEqual(await h.backend.getRunningSurface("sub-child-123", { surface: "sub-child-123", sessionFile: "/run.jsonl" }), { surface: "sub-child-123" });
   });
 
+  it("passes on the status hc reports for a live terminal, and nothing it does not report", async () => {
+    const lookup = (extra: Record<string, unknown>) => harness(() => JSON.stringify({
+      address: "t42", name: "child", state: "live", labels: { "pi.subagent": "child", "pi.session": "/run.jsonl" }, ...extra,
+    })).backend.getRunningSurface("child", { surface: "child", sessionFile: "/run.jsonl" });
+    for (const state of ["working", "idle", "blocked"]) {
+      assert.deepEqual(await lookup({ reported: true, status: { state } }), { surface: "child", status: state });
+    }
+    assert.deepEqual(await lookup({ reported: false, status: { state: "working" } }), { surface: "child" });
+    assert.deepEqual(await lookup({ reported: true, status: { state: "unknown" } }), { surface: "child" });
+    assert.deepEqual(await lookup({ reported: true, status: null }), { surface: "child" });
+    assert.deepEqual(await lookup({}), { surface: "child" });
+  });
+
   it("does not treat core failures or transcript mismatches as confirmed absence", async () => {
     const unavailable = harness(() => { throw new Error("connection lost"); });
     await assert.rejects(unavailable.backend.getRunningSurface("child"), /connection lost/);

@@ -1,16 +1,17 @@
 import "./isolated-agent-dir.ts";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { convertToLlm } from "@earendil-works/pi-coding-agent";
+import { convertToLlm, createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import * as subagentsModule from "../pi-extension/subagents/index.ts";
-import { buildPromptAgentArgs } from "../pi-extension/subagents/herdr.ts";
+import { buildPromptAgentArgs, pollForExit } from "../pi-extension/subagents/herdr.ts";
 import { herdrCore } from "../pi-extension/subagents/herdr-core.ts";
 import { bindMailbox, createFileDeliveryStore, unbindMailbox } from "../pi-extension/subagents/delivery.ts";
 import { finishRegisteredRun, readNameRegistry, readSessionEntries, readSubagentLoadout, registerName, summarizeSessionStats, writeSubagentLoadout, type SubagentLoadout } from "../pi-extension/subagents/session.ts";
@@ -30,10 +31,27 @@ import {
   type SubagentActivityState,
 } from "../pi-extension/subagents/activity.ts";
 import { registerSubagentProgress } from "../pi-extension/subagents/progress.ts";
-import { loadStatusConfig, parseStatusConfig } from "../pi-extension/subagents/status.ts";
+import { createStatusState, loadStatusConfig, parseStatusConfig } from "../pi-extension/subagents/status.ts";
 import { loadCapacityLimit } from "../pi-extension/subagents/capacity.ts";
 import { loadProactiveCompactionConfig } from "../pi-extension/subagents/proactive-compaction.ts";
 import { plainWidgetTheme, renderCompactWidgetRows } from "../pi-extension/subagents/widget.ts";
+
+function installClaudeProfile(t: TestContext, name: string) {
+  const agents = join(process.env.PI_CODING_AGENT_DIR!, "agents");
+  mkdirSync(agents, { recursive: true });
+  const path = join(agents, `${name}.md`);
+  writeFileSync(path, [
+    "---",
+    `name: ${name}`,
+    "cli: claude",
+    "model: claude-opus-5-5",
+    "effort: medium",
+    "---",
+    "Test profile.",
+  ].join("\n"), { flag: "wx" });
+  t.after(() => rmSync(path));
+  return name;
+}
 
 function createMockExtensionApi() {
   const registeredTools: any[] = [];
@@ -412,14 +430,67 @@ describe("interactive subagents smoke tests", () => {
     }
   });
 
+  it("exposes only the granted tools to a restricted child's codemode", async () => {
+    const testApi = (subagentsModule as any).__test__;
+    const directory = mkdtempSync(join(tmpdir(), "pi-subagent-codemode-"));
+    try {
+      const toolAllowlist = testApi.buildSubagentToolAllowlist(testApi.loadAgentDefaults("scout").tools);
+      const loadout: SubagentLoadout = {
+        agent: "scout", toolAllowlist, model: null, thinking: null, systemPromptMode: null,
+        identity: null, spawnable: null, autoExit: true, cwd: null, agentDir: directory,
+      };
+      const args: string[] = [];
+      testApi.applySandboxToParts(args, loadout, { artifactDir: directory, name: "scout" });
+      const tools = args[args.indexOf("--tools") + 1].split(",");
+      assert.ok(args.includes("--no-extensions"));
+      assert.deepEqual(tools, ["read", "grep", "find", "ls", "ast_grep", "codemode", "ask_question", "self_compact"]);
+
+      const settingsManager = SettingsManager.inMemory();
+      const resourceLoader = new DefaultResourceLoader({
+        cwd: directory, agentDir: directory, settingsManager, noExtensions: true,
+        additionalExtensionPaths: args.flatMap((part, i) => part === "-e" ? [args[i + 1]] : []),
+      });
+      await resourceLoader.reload();
+      assert.deepEqual(resourceLoader.getExtensions().errors, []);
+      const { session } = await createAgentSession({
+        cwd: directory, agentDir: directory, resourceLoader, settingsManager, tools,
+        sessionManager: SessionManager.inMemory(directory),
+      });
+      try {
+        writeFileSync(join(directory, "probe.txt"), "allowed read");
+        const codemode = session.agent.state.tools.find((tool) => tool.name === "codemode");
+        assert.ok(codemode);
+        const script = { code: `text(await tools.read({ path: "probe.txt" }));
+text(["bash" in tools, "write" in tools, "subagent" in tools, typeof models].join(","));` };
+        session.agent.state.messages = [{
+          role: "assistant", api: "openai-completions", provider: "openai", model: "fixture",
+          content: [{ type: "toolCall", id: "codemode-allowlist", name: "codemode", arguments: script }],
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: "toolUse", timestamp: Date.now(),
+        }];
+        const result = await codemode.execute("codemode-allowlist", script);
+        const output = result.content.flatMap((item) => item.type === "text" ? [item.text] : []).join("\n");
+        assert.match(output, /Script completed/);
+        assert.match(output, /allowed read/);
+        assert.match(output, /false,false,false,undefined/);
+        assert.ok(session.getCallableToolNames().every((name) => tools.includes(name)));
+      } finally {
+        session.dispose();
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("grants the bundled researcher codemode without shell, files, or spawning tools", () => {
     const profilePath = resolve(dirname(fileURLToPath(import.meta.url)), "../agents/researcher.md");
     const profile = readFileSync(profilePath, "utf8");
     const tools = profile.match(/^tools: (.+)$/m)?.[1].split(",").map((tool) => tool.trim());
     assert.deepEqual(tools, ["codemode", "web_search", "source_check", "fetch_content", "get_search_content"]);
     assert.doesNotMatch(profile, /^subagent_agents:/m);
-    assert.match(profile, /Check these error fields even when the call resolves/);
-    assert.match(profile, /Return source URLs with the relevant excerpts/);
+    assert.match(profile, /Check result errors even when a call resolves/);
+    assert.match(profile, /cited evidence and relevant excerpts/);
   });
 
   it("passes Claude auto-exit behavior to the stop hook", () => {
@@ -477,7 +548,7 @@ describe("interactive subagents smoke tests", () => {
       const [running] = hc.started();
       assert.deepEqual({ agent: running.agent, icon: running.icon }, { agent: "writer", icon: "✎" });
       assert.equal(readNameRegistry(ctx.artifactDir).draft.runMetadata?.icon, "✎");
-      assert.match(renderRunningRow(running), /^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ✎ writer  draft \[running\]/);
+      assert.match(renderRunningRow(running), /^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ✎ writer  draft +\d+:\d+$/);
     } finally {
       hc.restore();
       rmSync(directory, { recursive: true, force: true });
@@ -502,7 +573,7 @@ describe("interactive subagents smoke tests", () => {
         const running = hc.started().find((r: any) => r.name === name);
         assert.deepEqual({ agent: running.agent, icon: running.icon }, { agent, icon });
         assert.equal(readNameRegistry(ctx.artifactDir)[name].runMetadata?.icon, icon);
-        assert.match(renderRunningRow(running), new RegExp(`^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ${icon} ${agent}  ${name} \\[running\\]`));
+        assert.match(renderRunningRow(running), new RegExp(`^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ${icon} ${agent}  ${name} +\\d+:\\d+$`));
       }
       assert.equal(hc.runs.length, 2);
     } finally {
@@ -657,7 +728,7 @@ describe("interactive subagents smoke tests", () => {
       const [running] = hc.started();
       assert.deepEqual({ agent: running.agent, icon: running.icon, cli: running.cli }, { agent: "cc-reviewer", icon: "◆", cli: "claude" });
       assert.equal(readNameRegistry(ctx.artifactDir).review.runMetadata?.icon, "◆");
-      assert.match(renderRunningRow(running), /^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ◆ cc-reviewer  review \[running\]/);
+      assert.match(renderRunningRow(running), /^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ◆ cc-reviewer  review +\d+:\d+$/);
     } finally {
       for (const running of hc.started()) if (running.sentinelFile) rmSync(running.sentinelFile, { force: true });
       hc.restore();
@@ -688,7 +759,7 @@ describe("interactive subagents smoke tests", () => {
       await testApi.reconcileParentRuns(api, ctx, "parent-session", ctx.artifactDir, () => true);
       const [running] = hc.started();
       assert.deepEqual({ id: running?.id, agent: running?.agent, icon: running?.icon }, { id: "r-live", agent: "writer", icon: "✎" });
-      assert.match(renderRunningRow(running), /^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ✎ writer  draft \[running\]/);
+      assert.match(renderRunningRow(running), /^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ✎ writer  draft +\d+:\d+$/);
     } finally {
       hc.restore();
       rmSync(directory, { recursive: true, force: true });
@@ -814,6 +885,67 @@ describe("interactive subagents smoke tests", () => {
       assert.equal(harness.sentMessages[0].options?.deliverAs, "steer");
     } finally {
       unbindMailbox();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("passes each exit-watcher lookup's Herdr status on, and keeps watching when the status is missing", async () => {
+    const terminal: Record<string, unknown> = {
+      address: "t-cc-run", name: "cc-run", state: "live", reported: true, status: { state: "working" },
+      labels: { "pi.subagent": "cc-run", "pi.session": "/run.jsonl" },
+    };
+    const hc = useFakeHc(new Map([["cc-run", terminal]]));
+    const controller = new AbortController();
+    const next: Array<Record<string, unknown>> = [
+      { status: { state: "blocked" } },
+      { reported: false, status: null },
+      { reported: true, status: { state: "mystery" } },
+      { labels: { "pi.subagent": "cc-run", "pi.session": "/other.jsonl" } },
+    ];
+    const seen: string[] = [];
+    try {
+      await assert.rejects(pollForExit("cc-run", controller.signal, {
+        interval: 1, agentName: "cc-run", sessionFile: "/run.jsonl",
+        onTick(_elapsed, observation) {
+          seen.push(observation.herdrStatus);
+          const change = next.shift();
+          if (change) Object.assign(terminal, change);
+          else controller.abort();
+        },
+      }), /Aborted/);
+      assert.deepEqual(seen, ["working", "blocked", "unavailable", "unavailable", "unavailable"]);
+    } finally {
+      hc.restore();
+    }
+  });
+
+  it("reads the Claude question marker as needs-reply evidence only while it holds a question id", () => {
+    const testApi = (subagentsModule as any).__test__;
+    const directory = mkdtempSync(join(tmpdir(), "claude-pending-marker-"));
+    const pendingFile = join(directory, "done.pending");
+    const running: any = { cli: "claude", pendingFile, statusState: createStatusState({ source: "claude", startTimeMs: 0 }) };
+    const observe = (herdrStatus: string) => {
+      testApi.observeClaudeSubagent(running, { herdrStatus });
+      return [running.statusState.herdrStatus, running.statusState.questionPending];
+    };
+    try {
+      assert.deepEqual(observe("idle"), ["idle", false]);
+      writeFileSync(pendingFile, `${randomUUID()}\n`);
+      assert.deepEqual(observe("idle"), ["idle", true]);
+      assert.deepEqual(observe("unavailable"), ["unavailable", true]);
+      assert.equal(existsSync(pendingFile), true, "observing must not consume the marker");
+      for (const junk of ["", "question?", "not-a-uuid\n"]) {
+        writeFileSync(pendingFile, junk);
+        assert.deepEqual(observe("working"), ["working", false], JSON.stringify(junk));
+      }
+      rmSync(pendingFile);
+      assert.deepEqual(observe("blocked"), ["blocked", false]);
+
+      const pi: any = { cli: "pi", pendingFile, statusState: createStatusState({ source: "pi", startTimeMs: 0 }) };
+      const before = pi.statusState;
+      testApi.observeClaudeSubagent(pi, { herdrStatus: "working" });
+      assert.equal(pi.statusState, before);
+    } finally {
       rmSync(directory, { recursive: true, force: true });
     }
   });
@@ -1120,9 +1252,10 @@ describe("interactive subagents smoke tests", () => {
     }
   });
 
-  it("rejects every Claude model override before checking the terminal or reserving a run", async () => {
+  it("rejects every Claude model override before checking the terminal or reserving a run", async (t) => {
+    const profiles = ["test-claude-worker", "test-claude-reviewer"].map((name) => installClaudeProfile(t, name));
     const tool = registerSubagents().registeredTools.find((tool: any) => tool.name === "subagent");
-    for (const agent of ["cc-worker", "cc-reviewer"]) {
+    for (const agent of profiles) {
       for (const model of ["other-model", "claude-opus-5-5", ""]) {
         const result = await tool.execute("cc-override", { agent, task: "Do not launch", model, effort: "high" }, undefined, undefined, {});
         assert.equal(result.isError, true);
@@ -1185,10 +1318,11 @@ describe("interactive subagents smoke tests", () => {
     } finally { rmSync(directory, { recursive: true, force: true }); }
   });
 
-  it("rejects invalid effort overrides before checking the terminal or reserving a run", async () => {
+  it("rejects invalid effort overrides before checking the terminal or reserving a run", async (t) => {
+    const claude = installClaudeProfile(t, "test-claude");
     const tool = registerSubagents().registeredTools.find((tool: any) => tool.name === "subagent");
-    for (const agent of ["scout", "cc-worker"]) {
-      const invalid = ["", "HIGH", "invalid", null, 3, ...(agent === "cc-worker" ? ["off", "minimal"] : [])];
+    for (const agent of ["scout", claude]) {
+      const invalid = ["", "HIGH", "invalid", null, 3, ...(agent === claude ? ["off", "minimal"] : [])];
       for (const effort of invalid) {
         const result = await tool.execute("effort-override", { task: "Do not launch", agent, effort }, undefined, undefined, {});
         assert.equal(result.isError, true);
@@ -1502,7 +1636,7 @@ describe("interactive subagents smoke tests", () => {
       assert.deepEqual([lines.length, lines.at(-1)], [2, ""]);
       assert.ok(visibleWidth(lines[0]) <= 120);
       const plain = stripTerminalSequences(lines[0]);
-      assert.match(plain, /^ \S worker  extension-readmes \[waiting\] +01:36  ↑12k ↓6\.8k  \$0\.1230$/);
+      assert.match(plain, /^ \S worker  extension-readmes · waiting +01:36  ↑12k ↓6\.8k  \$0\.1230$/);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -1826,33 +1960,37 @@ describe("compact widget layout", () => {
     return lines.map((line: string) => stripTerminalSequences(line));
   };
 
-  it("drops activity and metrics before profile, name, or status on narrow terminals", () => {
+  it("drops metrics before profile, name, or activity on narrow terminals", () => {
     assert.match(plainRows([row()], 120)[0], /^ ⠋ worker  WorkerName · reading files +01:36  ↑12k ↓6\.8k  \$0\.1230$/);
-    assert.match(plainRows([row()], 40)[0], /^ ⠋ worker  WorkerName \[active\] +01:36$/);
+    assert.equal(plainRows([row()], 40)[0], " ⠋ worker  WorkerName · reading files");
     const tiny = plainRows([row()], 26)[0];
-    assert.match(tiny, /^ ⠋ worker  Wor\.\.\. \[active\]$/);
+    assert.equal(tiny, "⠋ Worke... · reading files");
     assert.doesNotMatch(tiny, /01:36|↑|\$/);
   });
 
-  it("keeps the full state and a useful name ahead of a long profile badge", () => {
-    const researcher = (overrides: Record<string, unknown> = {}) => row({ profile: "researcher", ...overrides });
-    assert.match(plainRows([researcher()], 34)[0], /^ ⠋ researcher  WorkerName \[active\]/);
-    for (const kind of ["active", "starting", "stalled", "waiting"]) {
+  it("keeps the state and a useful name ahead of a long profile badge", () => {
+    const researcher = (overrides: Record<string, unknown> = {}) => row({ profile: "researcher", activity: null, ...overrides });
+    const labels: Record<string, string> = {
+      starting: "starting", stalled: "no status update", waiting: "waiting", attention: "needs reply",
+    };
+    for (const [kind, label] of Object.entries(labels)) {
       for (const width of [20, 22, 24, 26, 28]) {
         const line = plainRows([researcher({ kind })], width)[0];
-        assert.ok(line.endsWith(` [${kind}]`), `width ${width} ${kind}: ${JSON.stringify(line)}`);
-        const name = line.match(/(\S+) \S+$/)![1];
+        const [left, shown] = line.split(" · ");
+        if (width >= 26) assert.equal(shown, label, `width ${width} ${kind}: ${JSON.stringify(line)}`);
+        else assert.ok(shown.startsWith(label.slice(0, 5)), `width ${width} ${kind}: ${JSON.stringify(line)}`);
+        const name = left.split(" ").at(-1)!;
         assert.ok(visibleWidth(name) >= 6, `width ${width} ${kind}: name ${JSON.stringify(name)}`);
       }
     }
-    assert.match(plainRows([researcher()], 20)[0], /^⠋ Worker\.\.\. \[active\]$/);
-    assert.match(plainRows([researcher()], 22)[0], /^⠋ WorkerName \[active\]/);
-    assert.match(plainRows([researcher({ kind: "starting" })], 20)[0], /^⠋ Work\.\.\. \[starting\]$/);
-    assert.match(plainRows([researcher()], 29)[0], /^ ⠋ re\.\.\.  WorkerName \[active\]$/);
-    assert.match(plainRows([researcher({ name: "日本語の名前です" })], 20)[0], /^⠋ 日本語\.\.\. \[active\]$/);
-    assert.equal(plainRows([researcher({ kind: "starting" })], 15)[0], "W... [starting]");
-    assert.equal(plainRows([researcher({ kind: "starting" })], 10)[0], "[starting]");
-    assert.equal(plainRows([researcher({ kind: "starting" })], 5)[0], "[s...");
+    assert.match(plainRows([researcher()], 34)[0], /^ ⠋ researcher  WorkerName +01:36$/);
+    assert.equal(plainRows([researcher()], 20)[0], " ⠋ re...  WorkerName");
+    assert.equal(plainRows([researcher({ kind: "starting" })], 20)[0], "⠋ Work... · starting");
+    assert.equal(plainRows([researcher({ kind: "starting" })], 24)[0], "⠋ WorkerName · starting");
+    assert.equal(plainRows([researcher({ kind: "waiting", name: "日本語の名前です" })], 20)[0], "○ 日本... · waiting");
+    assert.equal(plainRows([researcher({ kind: "starting" })], 15)[0], "W... · starting");
+    assert.equal(plainRows([researcher({ kind: "starting" })], 10)[0], "starting");
+    assert.equal(plainRows([researcher({ kind: "starting" })], 5)[0], "st...");
   });
 
   it("strips terminal controls from agent text and turns line breaks and tabs into spaces", () => {
@@ -1871,7 +2009,7 @@ describe("compact widget layout", () => {
     const ascii = plainRows(kinds, 120, "ascii");
     assert.deepEqual(ascii.map((line) => line.split(" ")[1]), ["|", "|", "o", "|", "!"]);
     assert.match(ascii[0], /WorkerName - tool call +01:36  in 12k out 6\.8k  \$0\.1230$/);
-    assert.match(ascii[1], /WorkerName \[running\] - tool call +01:36/);
+    assert.match(ascii[1], /WorkerName - tool call +01:36/);
     for (const line of [...ascii, ...plainRows(kinds, 24, "ascii")]) assert.match(line, /^[\x20-\x7e]*$/);
 
     const nerd = plainRows(kinds, 120, "nerd").map((line) => line.split(" ")[1].codePointAt(0)!);
@@ -1893,13 +2031,13 @@ describe("compact widget layout", () => {
     assert.ok(direct.calls.length > 0, "the widget ignored the theme");
 
     const theme = ansiTheme();
-    renderCompactWidgetRows([row({ kind: "stalled" })], 100, theme, "unicode");
+    renderCompactWidgetRows([row({ kind: "stalled", activity: null })], 100, theme, "unicode");
     const badge: any = theme.calls.find((call) => call.method === "style");
     assert.equal(badge.text, " ⟳ worker ");
     assert.equal(typeof badge.color.bg.token, "string", "badge background comes from theme.colors");
     assert.deepEqual(badge.color.fg, { kind: "rgb", r: 0, g: 0, b: 0 }, "dark text on a light badge");
     assert.equal(badge.color.bold, true);
-    assert.ok(theme.calls.some((call) => call.method === "fg" && call.color === "error" && call.text === "[stalled]"));
+    assert.ok(theme.calls.some((call) => call.method === "fg" && call.color === "error" && call.text === "no status update"));
   });
 
   it("leaves one blank line below a nonempty widget, and none otherwise", () => {

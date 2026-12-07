@@ -23,7 +23,7 @@ export const plainWidgetTheme: WidgetTheme = {
   bold: (text) => text,
 };
 
-export type WidgetStatusKind = SubagentStatusKind | "finished";
+export type WidgetStatusKind = SubagentStatusKind | "finished" | "attention";
 
 export interface WidgetRow {
   profile: string | undefined;
@@ -77,12 +77,13 @@ const NERD_LOADER_FRAMES = 8;
 const NERD_WAITING = "\u{F03E5}";
 const NERD_STALLED = "\u{F0159}";
 const NERD_FINISHED = "\u{F05E0}";
+const NERD_ATTENTION = "\u{F02D7}";
 
 const GLYPHS: Record<StatusIconSet, GlyphSet> = {
   unicode: {
     spinner: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"],
     frameMs: 120,
-    still: { waiting: "○", stalled: "⟳", finished: "✓" },
+    still: { waiting: "○", stalled: "⟳", finished: "✓", attention: "?" },
     input: "↑",
     output: "↓",
     separator: " · ",
@@ -90,7 +91,7 @@ const GLYPHS: Record<StatusIconSet, GlyphSet> = {
   nerd: {
     spinner: Array.from({ length: NERD_LOADER_FRAMES }, (_, i) => String.fromCodePoint(NERD_LOADER_START + i)),
     frameMs: 180,
-    still: { waiting: NERD_WAITING, stalled: NERD_STALLED, finished: NERD_FINISHED },
+    still: { waiting: NERD_WAITING, stalled: NERD_STALLED, finished: NERD_FINISHED, attention: NERD_ATTENTION },
     input: "↑",
     output: "↓",
     separator: " · ",
@@ -98,7 +99,7 @@ const GLYPHS: Record<StatusIconSet, GlyphSet> = {
   ascii: {
     spinner: ["|", "/", "-", "\\"],
     frameMs: 150,
-    still: { waiting: "o", stalled: "!", finished: "-" },
+    still: { waiting: "o", stalled: "!", finished: "-", attention: "?" },
     input: "in ",
     output: "out ",
     separator: " - ",
@@ -132,6 +133,7 @@ function usageParts(usage: RunUsage | null, glyphs: GlyphSet): string[] {
 
 function kindColor(kind: WidgetStatusKind): string {
   if (kind === "stalled") return "error";
+  if (kind === "attention") return "warning";
   if (kind === "waiting" || kind === "starting" || kind === "finished") return "muted";
   return "accent";
 }
@@ -187,42 +189,54 @@ function truncatePlain(text: string, width: number, ellipsis: string): string {
 }
 
 const GAP = "  ";
-const MIN_ACTIVITY_WIDTH = 6;
 const MIN_NAME_WIDTH = 6;
 const MIN_BADGE_LABEL_WIDTH = 5;
+const MIN_LABEL_WIDTH = 8;
+const LABEL_RESERVE_WIDTH = 24;
 
-function lifecycleLabel(kind: WidgetStatusKind): string {
-  return `[${kind}]`;
-}
+const DEFAULT_LABELS: Record<WidgetStatusKind, string> = {
+  active: "",
+  running: "",
+  finished: "",
+  starting: "starting",
+  waiting: "waiting",
+  stalled: "no status update",
+  attention: "needs reply",
+};
 
 interface Identity {
   tree: string;
   badgeText: string;
   glyph: string;
   name: string;
-  state: string;
+  label: string;
 }
 
 function fitIdentity(
-  row: { profile: string; profileIcon: string; treePrefix: string; name: string; kind: WidgetStatusKind },
+  row: { profile: string; profileIcon: string; treePrefix: string; name: string; kind: WidgetStatusKind; label: string },
   fullWidth: number,
   glyphs: GlyphSet,
   now: number,
 ): Identity {
-  const state = lifecycleLabel(row.kind);
-  const stateWidth = visibleWidth(state);
+  const label = row.label;
+  const labelWidth = visibleWidth(label);
+  const joinWidth = labelWidth > 0 ? visibleWidth(glyphs.separator) : 0;
   const fullNameWidth = visibleWidth(row.name);
   const minName = Math.min(fullNameWidth, MIN_NAME_WIDTH);
-  const nameAndState = (nameWidth: number) => nameWidth + (nameWidth > 0 ? 1 : 0) + stateWidth;
+  const nameAndLabel = (nameWidth: number) => nameWidth + (nameWidth > 0 ? joinWidth : 0) + labelWidth;
   const shortName = (room: number) =>
     room >= fullNameWidth ? row.name : truncatePlain(row.name, room, ELLIPSIS);
 
-  if (nameAndState(minName) > fullWidth) {
-    const room = fullWidth - stateWidth - 1;
-    if (row.name && room >= 1 + visibleWidth(ELLIPSIS)) {
-      return { tree: "", badgeText: "", glyph: "", name: shortName(room), state };
+  if (nameAndLabel(minName) > fullWidth) {
+    const bare = { tree: "", badgeText: "", glyph: "" };
+    if (!label) return { ...bare, name: shortName(fullWidth), label };
+    const labelRoom = fullWidth - minName - joinWidth;
+    if (row.name && labelRoom >= MIN_LABEL_WIDTH) {
+      return { ...bare, name: shortName(minName), label: truncatePlain(label, labelRoom, ELLIPSIS) };
     }
-    return { tree: "", badgeText: "", glyph: "", name: "", state: truncatePlain(state, fullWidth, ELLIPSIS) };
+    const nameRoom = fullWidth - labelWidth - joinWidth;
+    if (row.name && nameRoom >= 1 + visibleWidth(ELLIPSIS)) return { ...bare, name: shortName(nameRoom), label };
+    return { ...bare, name: "", label: truncatePlain(label, fullWidth, ELLIPSIS) };
   }
 
   const kindGlyph = statusGlyph(glyphs, row.kind, now);
@@ -230,18 +244,18 @@ function fitIdentity(
 
   const treeWidth = (text: string) => (text ? visibleWidth(text) + 1 : 0);
   const connector = row.treePrefix.split(" ").at(-1) ?? "";
-  const base = nameAndState(minName);
+  const base = nameAndLabel(minName);
   let tree = base + treeWidth(connector) <= fullWidth ? connector : "";
   const glyphRoom = base + treeWidth(tree) + glyphWidth <= fullWidth ? glyphWidth : 0;
   if (tree && base + treeWidth(row.treePrefix) + glyphRoom <= fullWidth) tree = row.treePrefix;
   const width = fullWidth - treeWidth(tree);
 
-  let glyph = nameAndState(minName) + glyphWidth <= width ? kindGlyph : "";
+  let glyph = nameAndLabel(minName) + glyphWidth <= width ? kindGlyph : "";
 
   let badgeText = "";
   if (glyph) {
-    const badgeFor = (label: string) => ` ${[kindGlyph, label].filter(Boolean).join(" ")} `;
-    const fits = (text: string, nameWidth: number) => visibleWidth(text) + 1 + nameAndState(nameWidth) <= width;
+    const badgeFor = (text: string) => ` ${[kindGlyph, text].filter(Boolean).join(" ")} `;
+    const fits = (text: string, nameWidth: number) => visibleWidth(text) + 1 + nameAndLabel(nameWidth) <= width;
     const iconBadge = badgeFor([row.profileIcon, row.profile].filter(Boolean).join(" "));
     const fullBadge = badgeFor(row.profile);
     if (row.profileIcon && fits(iconBadge, fullNameWidth)) {
@@ -249,17 +263,17 @@ function fitIdentity(
     } else if (row.profile && fits(fullBadge, minName)) {
       badgeText = fullBadge;
     } else if (row.profile) {
-      const labelRoom = width - visibleWidth(badgeFor("")) - 2 - nameAndState(fullNameWidth);
-      const minLabel = Math.min(visibleWidth(row.profile), MIN_BADGE_LABEL_WIDTH);
-      if (labelRoom >= minLabel) badgeText = badgeFor(truncatePlain(row.profile, labelRoom, ELLIPSIS));
+      const textRoom = width - visibleWidth(badgeFor("")) - 2 - nameAndLabel(fullNameWidth);
+      const minText = Math.min(visibleWidth(row.profile), MIN_BADGE_LABEL_WIDTH);
+      if (textRoom >= minText) badgeText = badgeFor(truncatePlain(row.profile, textRoom, ELLIPSIS));
     }
     if (!badgeText && fits(badgeFor(""), fullNameWidth)) badgeText = badgeFor("");
     if (badgeText) glyph = "";
   }
 
   const used = badgeText ? visibleWidth(badgeText) + 1 : glyph ? glyphWidth : 0;
-  const nameRoom = width - used - stateWidth - (row.name ? 1 : 0);
-  return { tree, badgeText, glyph, name: row.name ? shortName(nameRoom) : "", state };
+  const nameRoom = width - used - labelWidth - (row.name ? joinWidth : 0);
+  return { tree, badgeText, glyph, name: row.name ? shortName(nameRoom) : "", label };
 }
 
 function renderCompactRow(
@@ -270,16 +284,20 @@ function renderCompactRow(
   now: number,
 ): string {
   const glyphs = GLYPHS[icons];
+  const activity = untrusted.activity ? sanitizeDisplayText(untrusted.activity) : "";
+  const fullLabel = visibleWidth(activity) > 0 ? activity : (DEFAULT_LABELS[untrusted.kind] ?? "");
   const row = {
     ...untrusted,
     profile: untrusted.profile ? sanitizeDisplayText(untrusted.profile) : "",
     profileIcon: displayableProfileIcon(untrusted.profileIcon, icons) ?? "",
     treePrefix: untrusted.treePrefix ? sanitizeTreePrefix(untrusted.treePrefix) : "",
     name: sanitizeDisplayText(untrusted.name),
-    activity: untrusted.activity ? sanitizeDisplayText(untrusted.activity) : "",
+    label: truncatePlain(fullLabel, LABEL_RESERVE_WIDTH, ELLIPSIS),
   };
   const color = row.profile ? profileColor(row.profile) : "accent";
   const stateColor = kindColor(row.kind);
+  const labelColor = row.kind === "active" || row.kind === "running" ? "dim" : stateColor;
+  const separatorWidth = visibleWidth(glyphs.separator);
   const metrics = [row.elapsed, ...usageParts(row.usage, glyphs)].filter(Boolean);
   const layout = (identity: Identity) => {
     const leftWidth =
@@ -287,8 +305,8 @@ function renderCompactRow(
       (identity.badgeText ? visibleWidth(identity.badgeText) + 1 : 0) +
       (identity.glyph ? visibleWidth(identity.glyph) + 1 : 0) +
       visibleWidth(identity.name) +
-      (identity.name && identity.state ? 1 : 0) +
-      visibleWidth(identity.state);
+      (identity.name && identity.label ? separatorWidth : 0) +
+      visibleWidth(identity.label);
     let right = "";
     let shown = 0;
     for (const part of metrics) {
@@ -305,33 +323,26 @@ function renderCompactRow(
     if (withoutIcon.shown > fitted.shown) fitted = withoutIcon;
   }
   const { identity: { tree, badgeText, glyph, name }, right } = fitted;
-  let { identity: { state }, leftWidth } = fitted;
+  let { identity: { label }, leftWidth } = fitted;
   const rightWidth = right ? GAP.length + visibleWidth(right) : 0;
 
-  let activity = "";
-  const separatorWidth = visibleWidth(glyphs.separator);
-  let activityRoom = width - leftWidth - rightWidth - separatorWidth;
-  const hasActivity = visibleWidth(row.activity) > 0;
-  if (hasActivity && activityRoom >= MIN_ACTIVITY_WIDTH) {
-    if (row.kind === "active" && state === lifecycleLabel("active") && name) {
-      const labelWidth = visibleWidth(state) + 1;
-      state = "";
-      leftWidth -= labelWidth;
-      activityRoom += labelWidth;
+  const reservedWidth = visibleWidth(label);
+  if (label && visibleWidth(fullLabel) > reservedWidth) {
+    const room = width - rightWidth - (leftWidth - reservedWidth);
+    if (room > reservedWidth) {
+      label = truncatePlain(fullLabel, room, ELLIPSIS);
+      leftWidth += visibleWidth(label) - reservedWidth;
     }
-    activity = truncatePlain(row.activity, activityRoom, ELLIPSIS);
   }
-  const activityWidth = activity ? separatorWidth + visibleWidth(activity) : 0;
 
-  const pad = right ? width - leftWidth - activityWidth - visibleWidth(right) : 0;
+  const pad = right ? width - leftWidth - visibleWidth(right) : 0;
   const line = [
     tree ? `${theme.fg("muted", tree)} ` : "",
     badgeText ? `${badge(theme, badgeText, color)} ` : "",
     glyph ? `${theme.fg(stateColor, glyph)} ` : "",
     name ? theme.fg(color, name) : "",
-    name && state ? " " : "",
-    theme.fg(stateColor, state),
-    activity ? theme.fg("dim", `${glyphs.separator}${activity}`) : "",
+    name && label ? theme.fg("dim", glyphs.separator) : "",
+    label ? theme.fg(labelColor, label) : "",
     " ".repeat(Math.max(0, pad)),
     right ? theme.fg("muted", right) : "",
   ].join("");
