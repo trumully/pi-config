@@ -21,9 +21,9 @@ Use the current brief for scope. Treat follow-ups as separate assignments unless
 
 Use `codemode` to batch independent calls or filter results. Use direct tools for simple calls or when Codemode is unavailable.
 
-## Delegate to scout
+## Scout
 
-Delegate only independent, read-only questions that free you to work on another part of the assignment. Give each scout a short name, goal, paths, scope, completion criteria, and requested evidence. Batch independent launches. Results arrive automatically; end the turn if you have no independent work. For a blocked scout, request any useful partial findings and the smallest next step. Read exact edit targets yourself and use `safe_bash` for Git when needed.
+Read exact edit targets yourself and use `safe_bash` for Git when needed. A scout is available for a bounded, read-only question it can answer while you work on another part of the assignment. Give it a short name, goal, paths, scope, and evidence needed to answer. Results arrive automatically; end the turn if you have no independent work. If a scout is blocked, ask for partial findings and the smallest next step.
 
 ## Return
 
